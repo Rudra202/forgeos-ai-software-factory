@@ -20,6 +20,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 CSRF_HEADER = "x-forge-request"
+#: Most of a rejected request's body we read and discard before answering (see ``_reject``).
+MAX_DRAIN_BYTES = 64 * 1024
 
 
 def _origin_of(url: str) -> str | None:
@@ -27,6 +29,32 @@ def _origin_of(url: str) -> str | None:
     if not parts.scheme or not parts.netloc:
         return None
     return f"{parts.scheme}://{parts.netloc}"
+
+
+async def _drain_body(receive: Receive, limit: int = MAX_DRAIN_BYTES) -> bool:
+    """Read and discard the request body. Returns False if it exceeded ``limit`` (reading stopped early)."""
+    seen = 0
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":  # http.disconnect: nothing left to read
+            return True
+        seen += len(message.get("body", b""))
+        if not message.get("more_body", False):
+            return True
+        if seen > limit:
+            return False
+
+
+async def _reject(scope: Scope, receive: Receive, send: Send, detail: str) -> None:
+    """Answer 403 once the client has finished sending (up to ``MAX_DRAIN_BYTES``).
+
+    Replying while the client is still uploading invites a race where it sees a reset instead of the 403.
+    Draining is bounded so a rejected client can't hold us reading. Past the bound we do NOT force
+    ``Connection: close``: closing with unread bytes is what causes the reset (measured: 12/60 aborts at
+    512 KiB with close, 0/60 without); the server discards the remainder itself to keep the connection.
+    """
+    await _drain_body(receive)
+    await JSONResponse({"detail": detail}, status_code=403)(scope, receive, send)
 
 
 class CSRFMiddleware:
@@ -45,9 +73,9 @@ class CSRFMiddleware:
         if source is None and headers.get("referer"):
             source = _origin_of(headers["referer"]) or "invalid"
         if source is not None and source.rstrip("/") not in self.allowed:
-            await JSONResponse({"detail": "Origin not allowed"}, status_code=403)(scope, receive, send)
+            await _reject(scope, receive, send, "Origin not allowed")
             return
         if headers.get(CSRF_HEADER) != "1":
-            await JSONResponse({"detail": "Missing CSRF header"}, status_code=403)(scope, receive, send)
+            await _reject(scope, receive, send, "Missing CSRF header")
             return
         await self.app(scope, receive, send)

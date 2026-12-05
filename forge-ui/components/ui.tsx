@@ -28,13 +28,15 @@ export function Button({
     <button
       {...props}
       disabled={props.disabled || pending}
+      aria-busy={pending || undefined}
       className={cx(
         'inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed',
         VARIANTS[variant],
         className,
       )}
     >
-      {pending && <Spinner className="h-3.5 w-3.5" />}
+      {/* Decorative: the busy state is aria-busy, so the button's accessible name stays its label. */}
+      {pending && <Spinner className="h-3.5 w-3.5" decorative />}
       {children}
     </button>
   );
@@ -89,12 +91,17 @@ export function TextArea({
         rows={3}
         {...props}
         aria-invalid={Boolean(error)}
+        aria-describedby={error ? [props['aria-describedby'], `${id}-error`].filter(Boolean).join(' ') : props['aria-describedby']}
         className={cx(
           'rounded-md border bg-white px-3 py-2 text-sm text-zinc-900 shadow-sm outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-zinc-900 dark:text-zinc-100',
           error ? 'border-red-500' : 'border-zinc-300 dark:border-zinc-700',
         )}
       />
-      {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+      {error && (
+        <p id={`${id}-error`} role="alert" className="text-xs text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -125,7 +132,10 @@ export function Badge({ tone = 'neutral', children }: { tone?: keyof typeof BADG
   return <span className={cx('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium', BADGE_TONES[tone])}>{children}</span>;
 }
 
-export function Spinner({ className = 'h-5 w-5' }: { className?: string }) {
+export function Spinner({ className = 'h-5 w-5', decorative = false }: { className?: string; decorative?: boolean }) {
+  if (decorative) {
+    return <span aria-hidden className={cx('inline-block animate-spin rounded-full border-2 border-current border-r-transparent', className)} />;
+  }
   return (
     <span
       role="status"

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode, type Ref } from 'react';
 
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, LoadingState, TextArea, formatDate } from '@/components/ui';
 import { useMutation } from '@/hooks/useApiData';
@@ -24,6 +24,27 @@ import { runsApi } from './api';
 
 export function RunStatusBadge({ status }: { status: RunSummary['status'] }) {
   return <Badge tone={runStatusTone(status)}>{runStatusLabel(status)}</Badge>;
+}
+
+/**
+ * Screen-reader announcement of the run status. The text only changes when the status does, so polling
+ * re-renders announce nothing; live regions also stay silent about their initial content.
+ */
+export function RunStatusAnnouncer({ status }: { status: RunSummary['status'] }) {
+  return (
+    <p role="status" aria-live="polite" className="sr-only">
+      Run status: {runStatusLabel(status)}
+    </p>
+  );
+}
+
+/** The run page heading; programmatically focusable so focus has somewhere to go after an action removes its button. */
+export function RunTitle({ children, ref }: { children: ReactNode; ref?: Ref<HTMLHeadingElement> }) {
+  return (
+    <h1 ref={ref} tabIndex={-1} className="text-2xl font-semibold tracking-tight focus:outline-none">
+      {children}
+    </h1>
+  );
 }
 
 export function SimulatedBadge({ simulated }: { simulated: boolean }) {
@@ -236,11 +257,17 @@ function StepItem({ step, agentName }: { step: RunStep; agentName: string }) {
           <p className="mt-2 rounded bg-red-50 px-2 py-1 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{step.error}</p>
         )}
         {hasDetail && (
-          <button type="button" onClick={() => setOpen((o) => !o)} className="mt-2 text-xs font-medium text-indigo-600 hover:underline">
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            aria-controls={`step-${step.id}-detail`}
+            className="mt-2 text-xs font-medium text-indigo-600 hover:underline"
+          >
             {open ? 'Hide inputs and output' : 'Show inputs and output'}
           </button>
         )}
-        {open && <StepDetail step={step} />}
+        {hasDetail && <div id={`step-${step.id}-detail`}>{open && <StepDetail step={step} />}</div>}
       </div>
     </li>
   );
@@ -373,7 +400,7 @@ export function ApprovalHistory({ run }: { run: RunDetail }) {
           <li key={i} className="flex flex-wrap items-center gap-2">
             <Badge tone={a.decision === 'approved' ? 'green' : 'red'}>{a.decision}</Badge>
             <span>
-              <strong>{a.user_display_name}</strong> on <code>{a.step_key}</code> · {formatDate(a.created_at)}
+              <strong>{a.user_display_name}</strong> on <code>{a.step_key}</code> · <time dateTime={a.created_at}>{formatDate(a.created_at)}</time>
             </span>
             {a.comment && <span className="w-full text-zinc-500">“{a.comment}”</span>}
           </li>
@@ -415,14 +442,19 @@ export function EventLog({
         (events.length === 0 ? (
           <EmptyState title="No events yet" />
         ) : (
-          <ol className="max-h-96 overflow-y-auto font-mono text-xs leading-relaxed">
-            {events.map((e) => (
-              <li key={e.id} className={LEVEL_CLASS[e.level]}>
-                <span className="text-zinc-400">{new Date(e.created_at).toLocaleTimeString()}</span>{' '}
-                {e.step_key && <span className="text-indigo-500">[{e.step_key}]</span>} {e.message}
-              </li>
-            ))}
-          </ol>
+          // Focusable so keyboard users can scroll it; deliberately not a live region (too chatty while polling).
+          <div role="region" aria-label="Execution log events" tabIndex={0} className="max-h-96 overflow-y-auto rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
+            <ol className="font-mono text-xs leading-relaxed">
+              {events.map((e) => (
+                <li key={e.id} className={LEVEL_CLASS[e.level]}>
+                  <time dateTime={e.created_at} className="text-zinc-400">
+                    {new Date(e.created_at).toLocaleTimeString()}
+                  </time>{' '}
+                  {e.step_key && <span className="text-indigo-500">[{e.step_key}]</span>} {e.message}
+                </li>
+              ))}
+            </ol>
+          </div>
         ))}
     </Card>
   );

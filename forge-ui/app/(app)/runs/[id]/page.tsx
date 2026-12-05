@@ -1,14 +1,25 @@
 'use client';
 
 import { useParams, useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge, Breadcrumbs, Button, Card, ErrorState, LoadingState, formatDate } from '@/components/ui';
 import { useCatalog } from '@/features/catalog/components';
 import { projectsApi } from '@/features/projects/api';
 import { runsApi } from '@/features/runs/api';
 import { useRunEvents } from '@/features/runs/useRunEvents';
-import { ApprovalHistory, ApprovalPanel, EventLog, RetryHistoryNote, RetryRunButton, RunStatusBadge, RunTimeline, SimulatedBadge } from '@/features/runs/components';
+import {
+  ApprovalHistory,
+  ApprovalPanel,
+  EventLog,
+  RetryHistoryNote,
+  RetryRunButton,
+  RunStatusAnnouncer,
+  RunStatusBadge,
+  RunTimeline,
+  RunTitle,
+  SimulatedBadge,
+} from '@/features/runs/components';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
 import { actionErrorMessage } from '@/lib/api';
@@ -26,6 +37,7 @@ export default function RunPage() {
   const catalog = useCatalog();
   const [actionError, setActionError] = useState<string>();
   const { pending, run: mutate } = useMutation();
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   const status = run.status === 'ready' ? run.data.run.status : undefined;
   // Null once the run is finished or the load failed (a 401 also hands off to the login redirect).
@@ -64,12 +76,17 @@ export default function RunPage() {
     run.reload();
     void events.fetchNew();
   };
+  /** After a successful action the button that was used usually disappears: move focus to the heading. */
+  const afterAction = () => {
+    refresh();
+    titleRef.current?.focus();
+  };
 
   async function cancel() {
     if (!window.confirm('Cancel this run? A step already in progress will finish, then the run stops.')) return;
     setActionError(undefined);
     const result = await mutate(() => runsApi.cancel(r.id));
-    if (result.ok) refresh();
+    if (result.ok) afterAction();
     else setActionError(actionErrorMessage(result.error));
   }
 
@@ -91,8 +108,9 @@ export default function RunPage() {
           ]}
         />
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">{workflowName}</h1>
+          <RunTitle ref={titleRef}>{workflowName}</RunTitle>
           <RunStatusBadge status={r.status} />
+          <RunStatusAnnouncer status={r.status} />
           <SimulatedBadge simulated={r.provider_simulated} />
           {polling && <span className="text-xs text-zinc-500">Live · refreshing</span>}
         </div>
@@ -119,7 +137,7 @@ export default function RunPage() {
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="flex flex-col gap-6 lg:col-span-2">
           {/* Keyed by the awaiting step so a comment typed for one approval never carries over to the next. */}
-          <ApprovalPanel key={r.steps.find((s) => s.status === 'awaiting_approval')?.id ?? 'none'} run={r} onDecided={refresh} projectArchived={archived} />
+          <ApprovalPanel key={r.steps.find((s) => s.status === 'awaiting_approval')?.id ?? 'none'} run={r} onDecided={afterAction} projectArchived={archived} />
           <Card title="Execution timeline">
             <RunTimeline run={r} agentNames={agentNames} />
           </Card>
@@ -140,7 +158,7 @@ export default function RunPage() {
                     Cancel run
                   </Button>
                 )}
-                <RetryRunButton run={r} onRetried={refresh} projectArchived={archived} />
+                <RetryRunButton run={r} onRetried={afterAction} projectArchived={archived} />
                 {isTerminal(r.status) && !archived && (
                   <Button variant={r.status === 'failed' ? 'secondary' : undefined} pending={pending} onClick={runAgain}>
                     Run again

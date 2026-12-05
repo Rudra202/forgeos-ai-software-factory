@@ -174,6 +174,11 @@ _Append: `date — terminal — request — status`._
     no LLM calls; counting them would let unanswered approvals block all new work. The cap bounds queued +
     running work, and every path into `queued` (start, retry, approve) now checks it.
   - forge-api pytest: 103 passed (forgeos_test). — done.
+- 2026-12-05 — T2 — Round 4: CSRF 403s now read and discard the request body (≤ 64 KiB) before replying;
+  the check itself is unchanged. Past 64 KiB it stops reading and does **not** force `Connection: close`.
+  On a real uvicorn socket that variant caused resets (12/60 aborts at 512 KiB) and was dropped.
+  Measured on this machine (60 rejected POSTs each at 16/48/512 KiB): 0 aborts without the drain and 0 with it,
+  so T1's one-off abort was not reproduced; the drain is a safe precaution, not a proven fix. forge-api 106 passed. — done.
 
 ## 7. Status log
 
@@ -202,3 +207,4 @@ _Append: `time — terminal — status`._
 - 22:56 — T1 — Round-2 integration commit **b161eb3**: test.ps1 EXIT 0 (pytest 244, no drift, vitest 85/85, tsc, build); dev DB 0004; live smoke all PASS (1 SKIP). Freeze lifted. Round 3: T2 findings 4/5 (slot → T2), T3 429 handling, T4 verification.
 - 23:00 — T2 — round 3 done (lock order + approve cap), forge-api 103 passed; slot → T1.
 - 23:03 — T1 — Round-3 validation: test.ps1 EXIT 0 (pytest 246, no drift, vitest 92/92, tsc, build). Live smoke: run 1 aborted at 'approve from a foreign Origin' with a client-side WinError 10053 (request never processed); 60/60 direct foreign-Origin requests returned 403; rerun 33 PASS / 0 FAIL / 1 SKIP. Logged as a smoke-script robustness item for T4. Round-3 commit by T1.
+- 23:09 — T1 — Round-4 validation: test.ps1 EXIT 0 (pytest 249, no drift, vitest 101/101, tsc, build); live smoke 2 runs × 33 PASS / 0 FAIL / 1 SKIP, no tracebacks. QA wording corrected: CSRF drain is a precaution (abort not reproducible). Round-4 commit by T1.

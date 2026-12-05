@@ -6,7 +6,31 @@ concurrent runs can't corrupt each other.
 
 ## Results
 
-**Final (round 2), commit `b161eb3`:** `./scripts/test.ps1` passed on the frozen tree (T1): module boundaries OK,
+**Final (round 3), commit `fe6975a`:** `./scripts/test.ps1` green (T1): **246 pytest passed** (incl. the deadlock
+and approve-cap regression tests), **vitest 92/92**, tsc clean, `next build` OK. Commit verified by T4: 16 files,
+no secrets, `.env`, logs or build artifacts.
+
+**Smoke client hardening (round 3, T4):** in one live run the foreign-Origin check died client-side with
+`ConnectionAbortedError` (WinError 10053) and crashed the script. The server was fine: 60/60 direct foreign-Origin
+POSTs returned 403 (T1). `Client.request` now retries once on `ConnectionResetError` / `ConnectionAbortedError`
+(including when wrapped in `URLError`). A second drop is reported as `FAIL … HTTP 0: connection dropped twice`
+instead of a traceback, and other connection errors (API down) still reach the "API reachable" check. Verified
+offline with a stubbed opener (drop once → success, drop twice → FAIL line, refused → propagates) and live
+against the dev API: 0 failures, 1 SKIP.
+
+**Suspected cause, precautionary server-side change (T2, reviewed by T1 and T4):** the CSRF middleware answered 403
+before reading the request body; replying with unread request bytes can make Windows send a TCP reset, which the
+client sees as WinError 10053 instead of the 403. **The original abort was not reproducible** (0/180 aborts at
+16–512 KiB even without the change), so this is a harmless precaution, not a proven fix; the smoke client's single
+retry remains the guard. `CSRFMiddleware` now reads and discards the rejected request's body (at most
+`MAX_DRAIN_BYTES` = 64 KB) before answering. Past that bound it stops reading but does **not** force
+`Connection: close`, because closing with unread bytes is what causes the reset (T2 measured 12/60 aborts at
+512 KiB with close, 0/60 without); the server discards the remainder itself. Rejection logic is unchanged and the
+app is never called for a rejected request. Tests: `test_csrf.py::test_rejected_request_body_is_drained_before_403`,
+`test_oversized_rejected_body_drain_is_bounded_without_forcing_close`, `test_allowed_request_body_is_left_for_the_app`.
+The smoke client keeps its single retry as a safety net for other transient resets.
+
+**Round 2, commit `b161eb3`:** `./scripts/test.ps1` passed on the frozen tree (T1): module boundaries OK,
 **244 pytest passed** (incl. T2's `test_active_run_limit_per_project`), alembic no drift, **vitest 85/85**, tsc
 clean, `next build` OK. Dev DB at `0004 (head)`. Live `scripts/smoke_runs.py` against that exact code: all PASS,
 1 SKIP (failed-run retry), no tracebacks. Commit verified by T4: 37 files, no `.env`, build output, logs or

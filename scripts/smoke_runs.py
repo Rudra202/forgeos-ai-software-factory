@@ -50,12 +50,25 @@ class Client:
             headers["Origin"] = origin
         if data is not None:
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(self.base + API + path, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(req, timeout=30) as res:
-                return res.status, _decode(res.read())
-        except urllib.error.HTTPError as err:
-            return err.code, _decode(err.read())
+        # Windows can abort a client socket (WinError 10053/10054) when the server answers and closes early,
+        # e.g. a CSRF 403 sent before the request body is read. Retry once; if it happens again, report it as
+        # status 0 so the check prints FAIL instead of crashing the script. A retried mutation is safe here:
+        # the server rejects a duplicate decision with 409, and the checks assert on the final answer.
+        last_error: BaseException | None = None
+        for _attempt in range(2):
+            req = urllib.request.Request(self.base + API + path, data=data, headers=headers, method=method)
+            try:
+                with self.opener.open(req, timeout=30) as res:
+                    return res.status, _decode(res.read())
+            except urllib.error.HTTPError as err:
+                return err.code, _decode(err.read())
+            except (ConnectionResetError, ConnectionAbortedError) as err:
+                last_error = err
+            except urllib.error.URLError as err:
+                if not isinstance(err.reason, (ConnectionResetError, ConnectionAbortedError)):
+                    raise
+                last_error = err.reason
+        return 0, {"detail": f"connection dropped twice ({type(last_error).__name__}: {last_error})"}
 
     def get(self, path: str) -> tuple[int, object]:
         return self.request("GET", path)
