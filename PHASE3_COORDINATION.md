@@ -133,6 +133,34 @@ _Append: `date — terminal — request — status`._
   **Dev DB:** the running dev API needs `scripts/migrate.ps1` (on `forgeos`) + restart before it serves these
   columns; tests migrate `forgeos_test` to head automatically. — done, static checks only; pytest not run.
 
+- 2026-12-05 — T1 — Round 2 engine contract (forge-control, additive): agents now log through a
+  `BoundedEventSink` — max `MAX_AGENT_EVENTS_PER_STEP`=200 events per step across attempts (then one
+  suppression warning), messages truncated to 2 000 chars, unknown levels → `info`, `step_key` forced to
+  the agent's own step. `WorkflowEngine.run(..., previous=...)` now fails (no step executed) if `previous`
+  is given but lacks a result for any step before `start_index`; `previous=None` keeps the old behaviour.
+  No forge-api/forge-ui change required (dispatcher always passes complete `previous`). — done; tests in `test_engine.py`.
+
+- 2026-12-05 — T1 — Engine: `StepInputs.previous` values and `params` are now private deep copies per step
+  (agents can't alter later steps' inputs or the shared definition). Prompted agents request `max_tokens`=16 000,
+  `timeout_s`=300 (room for adaptive thinking). No API/UI change. — done.
+- 2026-12-05 — T2 — Round 2 API contract changes (all tested: forge-api 100 passed):
+  - `GET /projects/{pid}/runs?before=<run uuid>&limit=<1..100, default 50>` → `RunSummary[]`, newest first,
+    keyset `(created_at, id)`; `before` = id of the last run of the previous page. No `has_more`: a page shorter
+    than `limit` is the last (a full last page is followed by `[]`). Unknown/foreign `before` → **404**
+    "Run not found"; malformed uuid, `limit` < 1 or > 100 → **422**.
+  - `POST /runs/{id}/approve` on an archived project → **409** "Archived projects cannot resume…"; reject/cancel allowed.
+  - `DELETE /projects/{id}` while a run is `running` → **409** "Project has N running workflow run(s)…".
+    Queued/paused/finished runs are deleted with the project as before.
+  - Crash/hook failure: run `failed`, error `Internal error: <ExceptionType>`, running steps `interrupted`,
+    event `Run failed: Internal error: <ExceptionType>` (level `error`).
+  - Migration `0004_run_paging_indexes` (indexes only). — done.
+- 2026-12-05 — T2 — **Active-run cap:** `POST /projects/{pid}/runs` and `POST /runs/{id}/retry` → **429** with
+  `Retry-After: 30` and detail "This project already has N workflow runs queued or running (limit M)…" when the
+  project already has `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` (default 5) runs `queued`/`running`. Paused
+  (`waiting_for_approval`) runs don't count; approve is never limited. Check is serialised per project
+  (project row lock). — implemented, compile/import ok; pytest pending slot.
+- 2026-12-05 — T4 — Round 2: T4 updated `.env.example` (unowned template; comments only + `FORGE_DECISION_ENGINE=rules`, `FORGE_DECISION_TIMEOUT_SECONDS`, `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`); no secrets. — done.
+
 ## 7. Status log
 
 _Append: `time — terminal — status`._
@@ -156,3 +184,4 @@ _Append: `time — terminal — status`._
 - 22:40 — T1 — FINAL: all four workstreams final. Final-tree `scripts/test.ps1` EXIT 0 (boundaries OK,
   pytest 231 passed, alembic no drift, vitest 69/69, tsc clean, next build OK). Dev DB → `0003 (head)`;
   live smoke 15/15 PASS. Integration commit created by T1.
+- 22:50 — T2 — round 2 done, forge-api pytest 100 passed on forgeos_test; slot → T4.

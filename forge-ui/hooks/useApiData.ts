@@ -4,15 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useAuth } from '@/features/auth/AuthProvider';
 import { ApiError } from '@/lib/api';
+import { stateAfterError, type DataState } from '@/lib/dataState';
 
-export type DataState<T> =
-  | { status: 'loading'; data?: undefined; error?: undefined }
-  | { status: 'ready'; data: T; error?: undefined }
-  | { status: 'error'; data?: undefined; error: ApiError };
+export type { DataState };
 
 /**
  * Load data from the API with loading/error states and a `reload()`.
  * A 401 means the session expired or was revoked: hand off to the auth layer (redirect to login).
+ * A transient failure of a reload keeps the data on screen with `refreshError` (see `stateAfterError`).
  */
 export function useApiData<T>(loader: (signal: AbortSignal) => Promise<T>, deps: unknown[]) {
   const { handleUnauthorized } = useAuth();
@@ -37,7 +36,7 @@ export function useApiData<T>(loader: (signal: AbortSignal) => Promise<T>, deps:
         if (controller.signal.aborted) return;
         const apiErr = err instanceof ApiError ? err : new ApiError('Unexpected error', 0);
         if (apiErr.status === 401) handleUnauthorized();
-        setState({ status: 'error', error: apiErr });
+        setState((prev) => stateAfterError(prev, apiErr));
       });
     return () => controller.abort();
   }, [depsKey, version, handleUnauthorized]); // loader is read via ref; callers list its inputs in `deps`

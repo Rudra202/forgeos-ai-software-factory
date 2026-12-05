@@ -9,8 +9,14 @@ None of these block the Phase 3 deliverable. Each has a working, documented fall
 | 3 | GitHub integration | Out of scope (Phase 4) | Agents produce proposals only; nothing is applied to a repository | Phase 4 |
 | 4 | Multi-process / multi-host API | Dispatcher is an in-process thread pool; startup recovery assumes it is the only worker | Run exactly one API process (documented in README, architecture and operations docs) | Separate worker with a durable queue and leases |
 | 5 | Code execution | Docker / virtualization unavailable and unvalidated on the dev machine | `DisabledRunner`; no repository or user code is executed | Validate a sandboxed runner; security review |
-| 6 | Python lint | `ruff` is not installed in the project environment, and adding it changes shared `pyproject.toml`/`uv.lock` | Not run. Tests, `py_compile`, boundary check and `tsc` are run | Add ruff as a dev dependency via a §6 request |
+| 6 | Python lint | `ruff` is not installed in the project environment, and adding it changes shared `pyproject.toml`/`uv.lock` | Not run. Tests, `py_compile`, boundary check and `tsc` are run. Round 2: running ruff as a one-off tool (`uv tool run`) was denied by the session permission policy; still not run | Add ruff as a dev dependency via a §6 request |
 | 7 | Browser end-to-end UI test | No browser automation dependency (Playwright etc.) in the repo; adding one changes shared `package.json` | UI covered by vitest unit + SSR component tests, and the API flow by `scripts/smoke_runs.py` against a live API | Add Playwright and an e2e suite |
+
+## Open findings
+
+- LOW: a retry and a project delete on the same project at the same moment can deadlock (Postgres aborts one
+  request). Owner T2; fix planned after the round-2 freeze (lock order project → runs on both paths, plus a
+  concurrency test).
 
 ## Resolved during Phase 3
 

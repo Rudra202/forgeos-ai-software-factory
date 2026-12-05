@@ -42,7 +42,9 @@ Report suspected vulnerabilities privately to the maintainers; do not open publi
 | Input validation | Run inputs use `extra="forbid"`: smuggled `created_by`, `project_id`, `status`, `user_id` etc. are rejected with 422. Task ≤ 10 000 chars, comment ≤ 2 000, step output JSON ≤ 256 KB |
 | CSRF | Run mutations are covered by the same `X-Forge-Request` + Origin middleware (regression-tested per endpoint) |
 | Audit | `run.start`, `run.approve`, `run.reject`, `run.cancel`, `run.retry` with actor, workspace and details |
+| Resource limits | At most `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` (default 5) runs queued or running per project, enforced under a project row lock; more starts or retries get 429 |
 | Tool permissions | Agents get only the tools their spec requires, and only with permissions granted by the workflow step |
+| Agent isolation | Each step gets private deep copies of earlier results and params. Agent log events are capped at 200 per step, with messages truncated to 2 000 chars and attributed to the agent's own step, so an agent can't flood the log or write events for other steps |
 | Secrets | Provider and JEV keys are `SecretStr` server settings; never logged, returned or sent to the UI |
 | Execution | Still disabled: agents produce proposals only, no repository or user code runs, Docker runner not enabled |
 
@@ -66,3 +68,8 @@ Report suspected vulnerabilities privately to the maintainers; do not open publi
 - With a real provider, task text and earlier step outputs are sent to that provider. Don't put secrets in tasks.
 - The creator of a run may approve it: approval separates human from agent, not two humans (no four-eyes rule yet).
 - Run event logs are kept until the project is deleted; there is no retention policy yet.
+- The active-run cap limits queued + running runs created by start and retry. Approving a paused run re-queues it
+  without the cap check, so the queue can exceed the cap by the number of runs a person approves (execution stays
+  limited to the dispatcher's 2 worker threads).
+- Open (low): a simultaneous retry and project delete on the same project can deadlock; Postgres aborts one
+  request (an error response, no data corruption). A fix with consistent project → run lock ordering is planned.

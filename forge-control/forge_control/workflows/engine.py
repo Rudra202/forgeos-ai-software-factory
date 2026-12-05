@@ -5,17 +5,23 @@ callers (forge-api) supply ``RunHooks`` to record progress and signal cancellati
 run by calling ``run`` again with ``start_index`` and the earlier results.
 
 Guarantees:
-* Steps run strictly in order; each sees only results of steps before it.
+* Steps run strictly in order; each sees only results of steps before it, as private copies.
 * Each agent gets a tool registry scoped to its declared tools and its step's granted permissions.
 * Agent exceptions and invalid outputs become FAILED results (never crash the run); retries honour
   ``StepDef.max_retries``.
 * Pausing for approval is decided only by the workflow definition. An agent cannot request, grant or
   skip approval: an agent returning AWAITING_APPROVAL (or any non-terminal status) is an invalid output.
 * Cancellation is checked before every step.
+* Agent logging is bounded: each step may emit at most ``MAX_AGENT_EVENTS_PER_STEP`` events (across
+  all attempts), each at most ``MAX_EVENT_MESSAGE_CHARS`` characters, so an agent cannot flood the
+  event store. Engine-level events are not counted.
+* A resume that supplies ``previous`` must supply a result for every step before ``start_index``;
+  otherwise the run fails instead of executing later steps on an incomplete context.
 """
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 from collections.abc import Mapping
@@ -24,7 +30,7 @@ from types import MappingProxyType
 from typing import Literal, Protocol
 
 from forge_control.agents.registry import AgentRegistry
-from forge_control.contracts import ExecutionContext, StepInputs, StepResult, StepStatus
+from forge_control.contracts import EventSink, ExecutionContext, LogLevel, StepInputs, StepResult, StepStatus
 from forge_control.decisions.base import Decision, DecisionRequest
 from forge_control.registry.base import RegistryError
 from forge_control.workflows.definition import StepDef, WorkflowDefinition
@@ -33,6 +39,37 @@ MAX_OUTPUT_BYTES = 256_000
 MAX_SUMMARY_CHARS = 500
 MAX_TASK_CHARS = 10_000
 _AGENT_STATUSES = frozenset({StepStatus.SUCCEEDED, StepStatus.FAILED, StepStatus.SKIPPED})
+MAX_AGENT_EVENTS_PER_STEP = 200
+MAX_EVENT_MESSAGE_CHARS = 2_000
+_LOG_LEVELS = frozenset({"debug", "info", "warning", "error"})
+
+
+class BoundedEventSink:
+    """Wraps the run's ``EventSink`` for one step's agent: caps count and size, normalises input.
+
+    After the cap, one warning is emitted and further agent events are dropped. Errors from the
+    underlying sink (e.g. the database) propagate: they are infrastructure failures, not agent output.
+    """
+
+    def __init__(self, inner: EventSink, step_key: str, limit: int = MAX_AGENT_EVENTS_PER_STEP) -> None:
+        self._inner, self._step_key, self._limit = inner, step_key, limit
+        self.emitted = 0
+        self.dropped = 0
+
+    def log(self, level: LogLevel, message: str, *, step_key: str | None = None) -> None:
+        if self.emitted >= self._limit:
+            if self.dropped == 0:
+                self._inner.log("warning", f"Agent event limit ({self._limit}) reached; further agent events "
+                                           "for this step are suppressed", step_key=self._step_key)
+            self.dropped += 1
+            return
+        self.emitted += 1
+        text = message if isinstance(message, str) else repr(message)
+        if len(text) > MAX_EVENT_MESSAGE_CHARS:
+            text = text[: MAX_EVENT_MESSAGE_CHARS - 1] + "…"
+        safe_level: LogLevel = level if level in _LOG_LEVELS else "info"
+        # Agents may only log against their own step.
+        self._inner.log(safe_level, text, step_key=self._step_key)
 
 
 class RunHooks(Protocol):
@@ -105,6 +142,11 @@ class WorkflowEngine:
         if not 0 <= start_index <= len(definition.steps):
             return EngineOutcome("failed", start_index, error=f"Invalid start index {start_index}")
         results: dict[str, StepResult] = dict(previous or {})
+        if previous is not None:
+            missing = [s.key for s in definition.steps[:start_index] if s.key not in results]
+            if missing:
+                return EngineOutcome("failed", start_index,
+                                     error=f"Cannot resume: no stored result for earlier step(s) {', '.join(missing)}")
 
         for index in range(start_index, len(definition.steps)):
             step = definition.steps[index]
@@ -139,8 +181,12 @@ class WorkflowEngine:
                 hooks.step_started(step, 1)
             return StepResult(status=StepStatus.FAILED, summary="Step could not start", error=str(exc)), 1
 
-        step_ctx = dataclasses.replace(ctx, tools=scoped_tools)
-        inputs = StepInputs(step_key=step.key, previous=MappingProxyType(dict(previous)), params=step.params)
+        step_ctx = dataclasses.replace(ctx, tools=scoped_tools, events=BoundedEventSink(ctx.events, step.key))
+        # Each step gets private deep copies: an agent can neither alter what later steps receive from
+        # earlier ones nor mutate nested values of the shared (registered) workflow definition.
+        inputs = StepInputs(step_key=step.key,
+                            previous=MappingProxyType({k: copy.deepcopy(v) for k, v in previous.items()}),
+                            params=MappingProxyType(copy.deepcopy(dict(step.params))))
         result = StepResult(status=StepStatus.FAILED, summary="not run")
         attempts = 0
         for attempt in range(1, step.max_retries + 2):

@@ -9,10 +9,11 @@ import { projectsApi } from '@/features/projects/api';
 import { DeleteProjectPanel, ProjectSettingsForm, StatusBadge } from '@/features/projects/components';
 import { runsApi } from '@/features/runs/api';
 import { RunList, StartRunForm } from '@/features/runs/components';
+import { useOlderRuns } from '@/features/runs/useOlderRuns';
 import { workspacesApi } from '@/features/workspaces/api';
 import { useApiData } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
-import { isActive } from '@/lib/runs';
+import { runListPollInterval } from '@/lib/runs';
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -24,8 +25,11 @@ export default function ProjectPage() {
   }, [id]);
   const runs = useApiData((signal) => runsApi.list(id, signal), [id]);
   const catalog = useCatalog();
-  // Keep the history fresh while any run is still executing.
-  useInterval(runs.reload, 3000, runs.status === 'ready' && runs.data.some((r) => isActive(r.status)));
+  // Keep the history fresh while any run can still change; stops when all are finished or the load
+  // fails (a 401 also hands off to the login redirect).
+  const runsPollMs = runListPollInterval(runs.status === 'ready' ? runs.data : undefined);
+  useInterval(runs.reload, runsPollMs ?? 0, runsPollMs !== null);
+  const history = useOlderRuns(id, runs.status === 'ready' ? runs.data : undefined);
 
   if (project.status === 'loading') return <LoadingState />;
   if (project.status === 'error') {
@@ -75,7 +79,20 @@ export default function ProjectPage() {
           <Card title="Run history" actions={<Button variant="ghost" onClick={runs.reload}>Refresh</Button>}>
             {runs.status === 'loading' && <LoadingState />}
             {runs.status === 'error' && <ErrorState message={runs.error.message} onRetry={runs.reload} />}
-            {runs.status === 'ready' && <RunList runs={runs.data} />}
+            {runs.status === 'ready' && runs.refreshError && (
+              <p role="status" className="mb-2 text-xs text-amber-700 dark:text-amber-300">
+                Refresh failed ({runs.refreshError.message}); showing the last loaded list.
+              </p>
+            )}
+            {history.runs && (
+              <RunList
+                runs={history.runs}
+                hasMore={history.hasMore}
+                loadingOlder={history.pending}
+                olderError={history.error}
+                onLoadOlder={() => void history.loadOlder()}
+              />
+            )}
           </Card>
           {canEdit && <ProjectSettingsForm project={p} onSaved={project.reload} />}
         </div>

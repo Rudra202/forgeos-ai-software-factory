@@ -218,3 +218,15 @@ def test_decision_factory_configured_jev_falls_back_to_rules() -> None:
     d = sel.engine.decide(DecisionRequest(task="add feature", available_agents=AGENTS))
     assert sel.active == "jev+rules" and d.source == "rules (fallback)"
     assert json.dumps(d.rationale)
+
+
+def test_prompted_agents_leave_room_for_adaptive_thinking(ctx) -> None:
+    """Thinking tokens count toward max_tokens on current Claude models; a small cap truncates answers."""
+    from forge_control.agents.builtin import ProjectManagerAgent
+    from forge_control.contracts import StepInputs
+
+    provider = MockProvider()
+    ctx.provider = provider
+    ProjectManagerAgent().run(ctx, StepInputs(step_key="requirements"))
+    request = provider.calls[-1]
+    assert request.max_tokens >= 16_000 and request.timeout_s >= 300

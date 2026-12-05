@@ -4,8 +4,14 @@ import { EVENT_PAGE_SIZE } from '@/lib/runs';
 const run = (id: string) => `/runs/${encodeURIComponent(id)}`;
 
 export const runsApi = {
-  list: (projectId: string, signal?: AbortSignal) =>
-    apiRequest<RunSummary[]>(`/projects/${encodeURIComponent(projectId)}/runs`, { signal }),
+  /** Newest first. Pass `before` (id of the last run shown) for the next, older page; 404 if it is not a run of this project. */
+  list: (projectId: string, signal?: AbortSignal, page?: { before?: string; limit?: number }) =>
+    apiRequest<RunSummary[]>(`/projects/${encodeURIComponent(projectId)}/runs`, {
+      signal,
+      query: page
+        ? { ...(page.before ? { before: page.before } : {}), ...(page.limit ? { limit: String(page.limit) } : {}) }
+        : undefined,
+    }),
   start: (projectId: string, body: { workflow_key: string; task: string }) =>
     apiRequest<RunDetail>(`/projects/${encodeURIComponent(projectId)}/runs`, { method: 'POST', body }),
   get: (id: string, signal?: AbortSignal) => apiRequest<RunDetail>(run(id), { signal }),

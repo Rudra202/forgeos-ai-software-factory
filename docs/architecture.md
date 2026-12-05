@@ -38,8 +38,9 @@ and (Phase 3) providers and decision engines. Duplicate keys are rejected unless
 
 ### Persistence
 
-Migrations: `0002_workflow_runs` (tables below) and `0003_step_inputs_retry_metadata` (step `input`,
-run `retry_count` / `last_retried_at`; additive, nullable or defaulted).
+Migrations: `0002_workflow_runs` (tables below), `0003_step_inputs_retry_metadata` (step `input`,
+run `retry_count` / `last_retried_at`; additive, nullable or defaulted) and `0004_run_paging_indexes`
+(indexes for keyset paging of run history).
 
 | Table | Holds |
 |---|---|

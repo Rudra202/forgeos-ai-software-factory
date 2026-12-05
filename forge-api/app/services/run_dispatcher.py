@@ -181,12 +181,17 @@ class RunDispatcher:
                 self._execute(run_id)
         except Exception as exc:  # noqa: BLE001 - never leave a run stuck in 'running'
             log.exception("Run %s crashed", run_id)
+            # Only the exception type reaches the run: messages can carry SQL or internal detail.
             error = f"Internal error: {type(exc).__name__}"
-            with self.maker() as s:
-                s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.status == "running")
-                          .values(status="interrupted", error=error, finished_at=func.now()))
-                s.commit()
-            self._finish(run_id, "failed", error=error)
+            try:
+                with self.maker() as s:
+                    s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.status == "running")
+                              .values(status="interrupted", error=error, finished_at=func.now()))
+                    s.add(RunEvent(run_id=run_id, level="error", message=f"Run failed: {error}"))
+                    s.commit()
+                self._finish(run_id, "failed", error=error)
+            except Exception:  # noqa: BLE001 - DB unreachable: startup recovery will mark the run interrupted
+                log.exception("Could not record failure of run %s", run_id)
 
     def _execute(self, run_id: uuid.UUID) -> None:
         with self.maker() as s:

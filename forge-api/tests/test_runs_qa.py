@@ -326,3 +326,44 @@ def test_deleting_project_removes_its_runs_and_history(user_a, sync_engine) -> N
             column = "id" if table == "workflow_runs" else "run_id"
             n = conn.execute(text(f"SELECT count(*) FROM {table} WHERE {column} = :r"), {"r": run["id"]}).scalar_one()
             assert n == 0, table
+
+
+# --- round 2: secrets, query bounds, malformed identifiers ---------------------------------------
+
+def test_provider_and_jev_secrets_never_appear_in_api_responses(test_db_url, clean_db) -> None:
+    """Configured keys stay server-side: platform, catalog, health and profile responses never echo them.
+
+    No run is started here, so the real Anthropic adapter selected by the key is never called.
+    """
+    from app.core.config import Settings
+    from app.main import create_app
+
+    llm_key, jev_key = "sk-ant-qa-canary-7f3a9c", "jev-qa-canary-51d2e8"
+    settings = Settings(_env_file=None, env="test", database_url=test_db_url, llm_provider="anthropic",
+                        llm_api_key=llm_key, decision_engine="jev", jev_base_url="https://jev.invalid",
+                        jev_api_key=jev_key)
+    assert llm_key not in repr(settings) and jev_key not in repr(settings)
+    with TestClient(create_app(settings), headers={"X-Forge-Request": "1"}) as c:
+        assert c.post(f"{API}/auth/register", json={"email": "canary@example.com", "password": "correct-horse-battery",
+                                                     "display_name": "Canary"}).status_code == 201
+        bodies = [c.get(f"{API}{path}").text for path in ("/platform", "/workflows", "/agents", "/health", "/auth/me")]
+    for body in bodies:
+        assert llm_key not in body and jev_key not in body
+
+
+def test_event_query_bounds_are_validated(user_a) -> None:
+    run = paused_run(user_a, new_project(user_a))
+    url = f"{API}/runs/{run['id']}/events"
+    for params in ({"limit": 0}, {"limit": 501}, {"after": -1}, {"after": "x"}):
+        assert user_a.get(url, params=params).status_code == 422, params
+    assert len(user_a.get(url, params={"limit": 500}).json()) >= 1
+
+
+def test_malformed_ids_and_unknown_steps(user_a) -> None:
+    run = paused_run(user_a, new_project(user_a))
+    for path in ("/runs/not-a-uuid", "/runs/not-a-uuid/events", "/projects/not-a-uuid/runs"):
+        assert user_a.get(f"{API}{path}").status_code == 422, path
+    assert user_a.post(f"{API}/runs/not-a-uuid/approve", json={"step_key": "review"}).status_code == 422
+    assert user_a.get(f"{API}/runs/{run['id']}/steps/no_such_step").status_code == 404
+    assert user_a.post(f"{API}/runs/{run['id']}/approve", json={"step_key": "no_such_step"}).status_code == 409
+    assert user_a.get(f"{API}/runs/{run['id']}").json()["status"] == "waiting_for_approval"

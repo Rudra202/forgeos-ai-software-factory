@@ -102,28 +102,50 @@ export function StartRunForm({
 
 // ---- history -------------------------------------------------------------------------------------
 
-export function RunList({ runs }: { runs: RunSummary[] }) {
+export function RunList({
+  runs,
+  hasMore = false,
+  loadingOlder = false,
+  olderError,
+  onLoadOlder,
+}: {
+  runs: RunSummary[];
+  hasMore?: boolean;
+  loadingOlder?: boolean;
+  olderError?: string;
+  onLoadOlder?: () => void;
+}) {
   if (runs.length === 0) return <EmptyState title="No runs yet">Start a workflow above to see its progress here.</EmptyState>;
   return (
-    <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
-      {runs.map((r) => (
-        <li key={r.id}>
-          <Link href={`/runs/${r.id}`} className="flex flex-wrap items-center justify-between gap-2 px-1 py-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/50">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{r.task}</p>
-              <p className="text-xs text-zinc-500">
-                <code>{r.workflow_key}</code> · {formatDate(r.created_at)} · {formatDuration(r.started_at, r.finished_at)}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              {r.retry_count > 0 && <Badge>retried {r.retry_count}×</Badge>}
-              {r.provider_simulated && <Badge tone="amber">mock</Badge>}
-              <RunStatusBadge status={r.status} />
-            </div>
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col gap-3">
+      <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+        {runs.map((r) => (
+          <li key={r.id}>
+            <Link href={`/runs/${r.id}`} className="flex flex-wrap items-center justify-between gap-2 px-1 py-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/50">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{r.task}</p>
+                <p className="text-xs text-zinc-500">
+                  <code>{r.workflow_key}</code> · {formatDate(r.created_at)} · {formatDuration(r.started_at, r.finished_at)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {r.retry_count > 0 && <Badge>retried {r.retry_count}×</Badge>}
+                {r.provider_simulated && <Badge tone="amber">mock</Badge>}
+                <RunStatusBadge status={r.status} />
+              </div>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {olderError && <ErrorState message={olderError} onRetry={onLoadOlder} />}
+      {hasMore && onLoadOlder && !olderError && (
+        <div>
+          <Button variant="secondary" pending={loadingOlder} onClick={onLoadOlder}>
+            Load older runs
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -236,7 +258,16 @@ export function RunTimeline({ run, agentNames }: { run: RunDetail; agentNames: R
 
 // ---- approval ------------------------------------------------------------------------------------
 
-export function ApprovalPanel({ run, onDecided }: { run: RunDetail; onDecided: (run: RunDetail) => void }) {
+export function ApprovalPanel({
+  run,
+  onDecided,
+  projectArchived = false,
+}: {
+  run: RunDetail;
+  onDecided: (run: RunDetail) => void;
+  /** Archived projects cannot resume runs (the API answers 409 to approve); reject or cancel still work. */
+  projectArchived?: boolean;
+}) {
   const step = run.steps.find((s) => s.status === 'awaiting_approval');
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string>();
@@ -264,11 +295,16 @@ export function ApprovalPanel({ run, onDecided }: { run: RunDetail; onDecided: (
       )}
       {canDecide ? (
         <div className="mt-4 flex flex-col gap-3">
+          {projectArchived && (
+            <p className="text-sm text-amber-700 dark:text-amber-300">This project is archived, so the run cannot resume. Reject or cancel it instead.</p>
+          )}
           <TextArea id="approval-comment" label="Comment (required to reject)" value={comment} onChange={(e) => setComment(e.target.value)} error={error} />
           <div className="flex flex-wrap gap-2">
-            <Button pending={pending} onClick={() => decide(true)}>
-              Approve and continue
-            </Button>
+            {!projectArchived && (
+              <Button pending={pending} onClick={() => decide(true)}>
+                Approve and continue
+              </Button>
+            )}
             <Button variant="danger" disabled={pending} onClick={() => decide(false)}>
               Reject
             </Button>
@@ -296,10 +332,19 @@ export function RetryHistoryNote({ run }: { run: Pick<RunSummary, 'retry_count' 
 // ---- retry ---------------------------------------------------------------------------------------
 
 /** Retry a failed run in place: resumes from the failed step. Rendered only for failed runs and editors/owners. */
-export function RetryRunButton({ run, onRetried }: { run: RunDetail; onRetried: (run: RunDetail) => void }) {
+export function RetryRunButton({
+  run,
+  onRetried,
+  projectArchived = false,
+}: {
+  run: RunDetail;
+  onRetried: (run: RunDetail) => void;
+  /** The API refuses to retry runs of archived projects (409). */
+  projectArchived?: boolean;
+}) {
   const [error, setError] = useState<string>();
   const { pending, run: mutate } = useMutation();
-  if (!canRetry(run)) return null;
+  if (!canRetry(run) || projectArchived) return null;
 
   async function retry() {
     setError(undefined);

@@ -428,6 +428,112 @@ def test_retry_refused_when_workflow_definition_changed(app, user_a, project_a, 
     assert user_a.get(f"{API}/runs/{run['id']}").json()["status"] == "failed"  # untouched
 
 
+def test_hook_failure_fails_run_marks_step_interrupted_and_logs_event(app, user_a, project_a, monkeypatch) -> None:
+    """A persistence error inside a hook escapes the engine; the run must end failed, visibly, without leaking detail."""
+    from app.services import run_dispatcher
+
+    original = run_dispatcher.DbRunHooks.step_finished
+
+    def broken_step_finished(self, step, result, attempts):
+        if step.key == "architecture":
+            raise RuntimeError("connection lost: internal-secret-detail")
+        return original(self, step, result, attempts)
+
+    monkeypatch.setattr(run_dispatcher.DbRunHooks, "step_finished", broken_step_finished)
+    run = wait_for(user_a, start(user_a, project_a["id"])["id"], TERMINAL)
+    assert run["status"] == "failed" and run["error"] == "Internal error: RuntimeError"
+    steps = {s["step_key"]: s for s in run["steps"]}
+    assert steps["requirements"]["status"] == "succeeded"
+    assert steps["architecture"]["status"] == "interrupted" and steps["implementation"]["status"] == "pending"
+    events = user_a.get(f"{API}/runs/{run['id']}/events").json()
+    assert any(e["level"] == "error" and e["message"] == "Run failed: Internal error: RuntimeError" for e in events)
+    assert "internal-secret-detail" not in json.dumps(run) + json.dumps(events)
+
+    monkeypatch.undo()  # persistence healthy again: retry resumes at the interrupted step
+    assert run["current_step_index"] == 1
+    assert user_a.post(f"{API}/runs/{run['id']}/retry").status_code == 200
+    done = wait_for(user_a, run["id"], {"waiting_for_approval"})
+    assert {s["step_key"]: s["attempts"] for s in done["steps"]}["requirements"] == 1
+
+
+def test_approve_refused_on_archived_project_but_reject_and_cancel_allowed(user_a, project_a) -> None:
+    r1 = wait_for(user_a, start(user_a, project_a["id"])["id"], {"waiting_for_approval"})
+    r2 = wait_for(user_a, start(user_a, project_a["id"])["id"], {"waiting_for_approval"})
+    assert user_a.patch(f"{API}/projects/{project_a['id']}", json={"status": "archived"}).status_code == 200
+    res = user_a.post(f"{API}/runs/{r1['id']}/approve", json={"step_key": "review"})
+    assert res.status_code == 409 and "Archived" in res.json()["detail"]
+    assert user_a.get(f"{API}/runs/{r1['id']}").json()["status"] == "waiting_for_approval"
+    res = user_a.post(f"{API}/runs/{r1['id']}/reject", json={"step_key": "review", "comment": "Project archived"})
+    assert res.status_code == 200 and res.json()["status"] == "rejected"
+    res = user_a.post(f"{API}/runs/{r2['id']}/cancel")
+    assert res.status_code == 200 and res.json()["status"] == "cancelled"
+
+
+def test_project_delete_refused_while_a_run_is_executing(app, user_a, project_a) -> None:
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(request):
+        entered.set()
+        gate.wait(5)
+        return MockProvider._default_text(request)
+
+    set_provider(app, MockProvider(slow))
+    run = start(user_a, project_a["id"])
+    assert entered.wait(10)  # a worker is inside a step
+    url = f"{API}/projects/{project_a['id']}"
+    res = user_a.delete(url, params={"confirm": project_a["name"]})
+    assert res.status_code == 409 and "running workflow run" in res.json()["detail"]
+    assert user_a.get(f"{API}/runs/{run['id']}").status_code == 200  # nothing deleted
+    assert user_a.post(f"{API}/runs/{run['id']}/cancel").status_code == 200
+    gate.set()
+    assert wait_for(user_a, run["id"], TERMINAL)["status"] == "cancelled"
+    assert user_a.delete(url, params={"confirm": project_a["name"]}).status_code == 204
+    assert user_a.get(f"{API}/runs/{run['id']}").status_code == 404  # runs went with the project
+
+
+def test_run_history_keyset_paging_and_bounds(user_a, user_b, project_a) -> None:
+    ids = [wait_for(user_a, start(user_a, project_a["id"])["id"], {"waiting_for_approval"})["id"] for _ in range(3)]
+    url = f"{API}/projects/{project_a['id']}/runs"
+    everything = [r["id"] for r in user_a.get(url).json()]
+    assert set(everything) == set(ids) and len(everything) == 3
+
+    page1 = [r["id"] for r in user_a.get(url, params={"limit": 2}).json()]
+    page2 = [r["id"] for r in user_a.get(url, params={"limit": 2, "before": page1[-1]}).json()]
+    assert page1 + page2 == everything  # newest first, no gaps or repeats
+    assert user_a.get(url, params={"limit": 2, "before": page2[-1]}).json() == []
+
+    for bad in ({"limit": 0}, {"limit": 101}, {"before": "not-a-uuid"}):
+        assert user_a.get(url, params=bad).status_code == 422
+    assert user_a.get(url, params={"before": str(uuid.uuid4())}).status_code == 404
+    # A cursor from another tenant's project is treated as unknown, never used to page.
+    project_b = project_for(user_b, "Bravo")
+    run_b = wait_for(user_b, start(user_b, project_b["id"])["id"], {"waiting_for_approval"})
+    assert user_a.get(url, params={"before": run_b["id"]}).status_code == 404
+
+
+def test_active_run_limit_per_project(app, user_a, project_a) -> None:
+    app.state.settings.max_active_runs_per_project = 2
+    gate = threading.Event()
+
+    def slow(request):
+        gate.wait(10)
+        return MockProvider._default_text(request)
+
+    set_provider(app, MockProvider(slow))
+    try:
+        r1, r2 = start(user_a, project_a["id"]), start(user_a, project_a["id"])
+        res = user_a.post(f"{API}/projects/{project_a['id']}/runs",
+                          json={"workflow_key": "feature_development", "task": "One too many"})
+        assert res.status_code == 429 and res.headers["Retry-After"] == "30" and "limit 2" in res.json()["detail"]
+        assert len(user_a.get(f"{API}/projects/{project_a['id']}/runs").json()) == 2  # nothing persisted
+    finally:
+        gate.set()
+    for run in (r1, r2):
+        wait_for(user_a, run["id"], {"waiting_for_approval"})
+    # Runs paused for approval cost nothing, so they don't count against the limit.
+    assert wait_for(user_a, start(user_a, project_a["id"])["id"], {"waiting_for_approval"})
+
+
 def test_run_state_survives_new_app_instance(user_a, project_a, settings) -> None:
     from fastapi.testclient import TestClient
 

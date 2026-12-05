@@ -11,9 +11,7 @@ import { useRunEvents } from '@/features/runs/useRunEvents';
 import { ApprovalHistory, ApprovalPanel, EventLog, RetryHistoryNote, RetryRunButton, RunStatusBadge, RunTimeline, SimulatedBadge } from '@/features/runs/components';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
-import { canActOnRuns, canCancel, formatDuration, isActive, isTerminal } from '@/lib/runs';
-
-const POLL_MS = 1500;
+import { canActOnRuns, canCancel, formatDuration, isTerminal, runPollInterval } from '@/lib/runs';
 
 export default function RunPage() {
   const { id } = useParams<{ id: string }>();
@@ -29,13 +27,15 @@ export default function RunPage() {
   const { pending, run: mutate } = useMutation();
 
   const status = run.status === 'ready' ? run.data.run.status : undefined;
-  const polling = status !== undefined && (isActive(status) || (run.status === 'ready' && run.data.run.cancel_requested && !isTerminal(status)));
+  // Null once the run is finished or the load failed (a 401 also hands off to the login redirect).
+  const pollMs = runPollInterval(run.status === 'ready' ? run.data.run : undefined);
+  const polling = pollMs !== null;
   useInterval(
     () => {
       run.reload();
       void events.fetchNew();
     },
-    POLL_MS,
+    pollMs ?? 0,
     polling,
   );
   // Pick up the events written by a status change (e.g. "Run completed") even after polling stops.
@@ -56,6 +56,7 @@ export default function RunPage() {
 
   const { run: r, project } = run.data;
   const canAct = canActOnRuns(r.role);
+  const archived = project.status === 'archived';
   const agentNames = Object.fromEntries((catalog.data?.agents ?? []).map((a) => [a.key, a.name]));
   const workflowName = catalog.data?.workflows.find((w) => w.key === r.workflow_key)?.name ?? r.workflow_key;
   const refresh = () => {
@@ -65,12 +66,14 @@ export default function RunPage() {
 
   async function cancel() {
     if (!window.confirm('Cancel this run? A step already in progress will finish, then the run stops.')) return;
+    setActionError(undefined);
     const result = await mutate(() => runsApi.cancel(r.id));
     if (result.ok) refresh();
     else setActionError(result.error.message);
   }
 
   async function runAgain() {
+    setActionError(undefined);
     const result = await mutate(() => runsApi.start(r.project_id, { workflow_key: r.workflow_key, task: r.task }));
     if (result.ok) router.push(`/runs/${result.data.id}`);
     else setActionError(result.error.message);
@@ -101,6 +104,11 @@ export default function RunPage() {
 
       {r.error && <ErrorState message={r.error} />}
       {actionError && <ErrorState message={actionError} />}
+      {run.refreshError && (
+        <p role="status" className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          Live update failed ({run.refreshError.message}). Showing the last loaded state; retrying.
+        </p>
+      )}
       {r.cancel_requested && !isTerminal(r.status) && (
         <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
           Cancellation requested — the run stops after the current step.
@@ -109,7 +117,8 @@ export default function RunPage() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="flex flex-col gap-6 lg:col-span-2">
-          <ApprovalPanel run={r} onDecided={refresh} />
+          {/* Keyed by the awaiting step so a comment typed for one approval never carries over to the next. */}
+          <ApprovalPanel key={r.steps.find((s) => s.status === 'awaiting_approval')?.id ?? 'none'} run={r} onDecided={refresh} projectArchived={archived} />
           <Card title="Execution timeline">
             <RunTimeline run={r} agentNames={agentNames} />
           </Card>
@@ -130,13 +139,17 @@ export default function RunPage() {
                     Cancel run
                   </Button>
                 )}
-                <RetryRunButton run={r} onRetried={refresh} />
-                {isTerminal(r.status) && (
+                <RetryRunButton run={r} onRetried={refresh} projectArchived={archived} />
+                {isTerminal(r.status) && !archived && (
                   <Button variant={r.status === 'failed' ? 'secondary' : undefined} pending={pending} onClick={runAgain}>
                     Run again
                   </Button>
                 )}
-                <p className="text-xs text-zinc-500">“Run again” starts a new run with the same workflow and task.</p>
+                {archived ? (
+                  <p className="text-xs text-zinc-500">This project is archived: runs cannot be started, retried or resumed.</p>
+                ) : (
+                  <p className="text-xs text-zinc-500">“Run again” starts a new run with the same workflow and task.</p>
+                )}
               </div>
             </Card>
           )}

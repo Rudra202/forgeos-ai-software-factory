@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Approval, Project, RunEvent, StepRun, User, WorkflowRun, WorkspaceMember
@@ -32,12 +32,24 @@ async def get_run_for_user(
     return RunAccess(row[0], row[1]) if row else None
 
 
-async def list_runs_for_project(db: AsyncSession, project_id: uuid.UUID, limit: int = 50) -> list[WorkflowRun]:
-    """Caller must already have verified project access."""
-    rows = await db.execute(
-        select(WorkflowRun).where(WorkflowRun.project_id == project_id)
-        .order_by(WorkflowRun.created_at.desc()).limit(limit)
-    )
+async def list_runs_for_project(
+    db: AsyncSession, project_id: uuid.UUID, *, limit: int = 50, before: uuid.UUID | None = None
+) -> list[WorkflowRun] | None:
+    """Newest first, keyset-paged by ``(created_at, id)``. Caller must already have verified project access.
+
+    ``before`` is the id of the last run of the previous page; returns None if it is not a run of this project
+    (so a cursor can never reveal anything about another project's runs).
+    """
+    stmt = select(WorkflowRun).where(WorkflowRun.project_id == project_id)
+    if before is not None:
+        cursor = (await db.execute(
+            select(WorkflowRun.created_at, WorkflowRun.id)
+            .where(WorkflowRun.id == before, WorkflowRun.project_id == project_id)
+        )).first()
+        if cursor is None:
+            return None
+        stmt = stmt.where(tuple_(WorkflowRun.created_at, WorkflowRun.id) < tuple_(cursor.created_at, cursor.id))
+    rows = await db.execute(stmt.order_by(WorkflowRun.created_at.desc(), WorkflowRun.id.desc()).limit(limit))
     return list(rows.scalars())
 
 

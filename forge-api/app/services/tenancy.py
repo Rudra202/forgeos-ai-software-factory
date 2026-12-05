@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import Conflict, Forbidden, NotFound
-from app.models import ROLE_RANK, Project, User, Workspace, WorkspaceMember
+from app.models import ROLE_RANK, Project, User, WorkflowRun, Workspace, WorkspaceMember
 from app.repositories import identity as identity_repo
 from app.repositories import tenancy as repo
 from app.repositories.tenancy import ProjectAccess, WorkspaceAccess
@@ -150,6 +151,17 @@ async def delete_project(db: AsyncSession, user: User, project_id: uuid.UUID, *,
     access = await project_access(db, user, project_id, "owner")
     if confirm != access.project.name:
         raise Conflict("Confirmation does not match the project name")
+    # Deleting cascades to workflow runs. Never pull rows out from under a run a worker is executing.
+    # Locking queued runs too stops a worker claiming one between this check and the delete: its claim
+    # UPDATE waits for this transaction, then finds no row. Paused and finished runs are safe to delete.
+    statuses = (await db.execute(
+        select(WorkflowRun.status)
+        .where(WorkflowRun.project_id == project_id, WorkflowRun.status.in_(("queued", "running")))
+        .with_for_update()
+    )).scalars().all()
+    if running := statuses.count("running"):
+        raise Conflict(f"Project has {running} running workflow run(s); cancel them and wait for them to stop "
+                       "before deleting the project")
     workspace_id, name = access.project.workspace_id, access.project.name
     await db.delete(access.project)
     audit.record(db, "project.delete", actor_id=user.id, ip=ip, workspace_id=workspace_id,

@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Index,
     Integer,
     String,
     Text,
@@ -39,7 +40,11 @@ def _in(column: str, values: tuple[str, ...]) -> str:
 
 class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
-    __table_args__ = (CheckConstraint(_in("status", RUN_STATUSES), name="status_valid"),)
+    __table_args__ = (
+        CheckConstraint(_in("status", RUN_STATUSES), name="status_valid"),
+        # Project run history, newest first, keyset-paged by (created_at, id).
+        Index("ix_workflow_runs_project_id_created_at_id", "project_id", "created_at", "id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
@@ -94,6 +99,8 @@ class StepRun(Base):
 
 class RunEvent(Base):
     __tablename__ = "run_events"
+    # Event polling: WHERE run_id = ? AND id > ? ORDER BY id.
+    __table_args__ = (Index("ix_run_events_run_id_id", "run_id", "id"),)
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True)

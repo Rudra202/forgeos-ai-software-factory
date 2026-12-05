@@ -58,7 +58,8 @@ Open http://localhost:3000, register, and you land on your dashboard.
 | Full validation | `./scripts/test.ps1` |
 | Python tests only | `python -m uv run pytest` |
 | UI tests only | `corepack pnpm@12.26.0 --filter forge-ui test` |
-| Live smoke test (API running) | `python scripts/smoke_runs.py` |
+| Live smoke test (API running) | `python scripts/smoke_runs.py` (add `--ui-base http://localhost:3000` to go through the UI proxy) |
+| Live restart check | `python scripts/restart_check.py` (restart the API when prompted) |
 | API docs (dev) | http://127.0.0.1:8000/api/docs |
 
 ## What is real vs simulated
@@ -95,12 +96,12 @@ retrying need the **editor** role. Approvals, rejections, cancellations and retr
 
 | Method & path | Purpose |
 |---|---|
-| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`) |
-| `GET /projects/{id}/runs` | Run history for a project |
+| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`); 429 when the project already has `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` (default 5) runs queued or running |
+| `GET /projects/{id}/runs?before=&limit=` | Run history for a project, newest first; keyset paging (`before` = last run id of the previous page, `limit` 1–100, default 50) |
 | `GET /runs/{id}` | Run detail with steps |
 | `GET /runs/{id}/steps/{step_key}` | One step's output, error and attempts |
 | `GET /runs/{id}/events` | Execution log |
-| `POST /runs/{id}/approve` · `/reject` | Decide the step awaiting approval (rejection needs a comment) |
+| `POST /runs/{id}/approve` · `/reject` | Decide the step awaiting approval (rejection needs a comment; approving on an archived project → 409) |
 | `POST /runs/{id}/cancel` | Cancel a queued, running or paused run |
 | `POST /runs/{id}/retry` | Re-queue a **failed** run from the failed step; earlier results and approvals are kept. Rejected and cancelled runs must be started afresh |
 

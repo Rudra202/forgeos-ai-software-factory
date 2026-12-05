@@ -31,13 +31,29 @@ Run **one** API process only (no `--workers N`, no second instance). See *Recove
 | Control-layer tests (no DB) | `python -m uv run pytest forge-control/tests -q` | none |
 | UI unit tests / typecheck | `corepack pnpm@12.26.0 --filter forge-ui test` / `typecheck` | none |
 | Live smoke test (API must be running) | `python scripts/smoke_runs.py --base http://127.0.0.1:8000` | `forgeos` (via the API) |
+| Same smoke test through the UI proxy (UI + API running) | `python scripts/smoke_runs.py --ui-base http://localhost:3000` | `forgeos` |
+| Live restart check (restart the API when prompted) | `python scripts/restart_check.py` | `forgeos` |
 
 `forgeos_test` is a single shared database, and two pytest runs at the same time corrupt each other's data.
 Only one terminal or agent session should run pytest at a time.
 
-`smoke_runs.py` registers two throwaway users. It then drives a `feature_development` run through approval,
-checks that a non-member gets 404, and cancels a second run. It prints PASS/FAIL per check and exits with 1
+`smoke_runs.py` registers two throwaway users, then checks:
+- ordered execution and the step input/output snapshot;
+- non-member 404s, missing-CSRF-header and foreign-Origin 403s;
+- viewer read 200, approve and cancel 403;
+- approval with comment and completion, event polling with `after=`;
+- retry refused (409) on a completed run;
+- cancel, and reject (reason required, 422 without one);
+- run history.
+
+A failed run can't be induced live without a provider hook, so the retry-success path prints `SKIP` (pytest
+covers it). With `--ui-base` the identical flow goes through the Next.js `/api` proxy, a browser-free
+end-to-end check of UI → API wiring, cookies and CSRF. It prints PASS/FAIL/SKIP per check and exits with 1
 on any failure.
+
+`restart_check.py` pauses a run at approval, then waits while you stop and restart the API (one process
+only). It verifies that the session, run status, steps, outputs and all events survived, and that approving
+afterwards completes the run.
 
 ## Configuration (`.env`, git-ignored)
 
@@ -48,6 +64,7 @@ on any failure.
 | `FORGE_DECISION_ENGINE` | `rules` | `rules`, `mock` or `jev` |
 | `FORGE_DECISION_TIMEOUT_SECONDS` | `5.0` | Hard timeout for the primary decision engine before rules answer |
 | `FORGE_JEV_BASE_URL` / `FORGE_JEV_API_KEY` | unset | JEV adapter settings (see [jev-integration.md](jev-integration.md)) |
+| `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` | `5` | Runs `queued` or `running` at once per project. Starting or retrying beyond it returns **429** with `Retry-After: 30`. Approving a paused run isn't capped |
 
 The dashboard's *Platform mode* panel (`GET /api/v1/platform`) shows the active provider, the decision engine,
 and any fallback reason.
@@ -82,9 +99,13 @@ and any fallback reason.
 | Agent or provider error | Step retried up to its `max_retries`, then the run is `failed` with the error | Fix the cause (e.g. provider key), then **Retry** |
 | Workflow definition changed since the run started | Retry or resume fails with "Workflow definition changed…" | Start a new run |
 | Run stuck `running` while the API is up | Shouldn't happen: worker exceptions mark the run `failed` | Restart the API; recovery marks it `failed`, then retry |
-| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0003 (head)`) |
+| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0004 (head)`) |
 
 Rejected and cancelled runs are human decisions and can't be retried; start a new run instead.
+
+Deleting a project is refused (409) while any of its runs is `running`; wait for it to pause or finish, or cancel
+it. Queued, paused and finished runs are deleted with the project, along with their steps, events and approvals.
+Archived projects can't start, approve or retry runs, but paused runs there can still be rejected or cancelled.
 
 ### Why only one API process
 

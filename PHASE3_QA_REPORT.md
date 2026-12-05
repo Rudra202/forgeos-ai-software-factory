@@ -20,6 +20,18 @@ concurrent runs can't corrupt each other.
 
 Earlier intermediate runs (224 pytest, 58/61 vitest) were superseded by the final-tree runs above.
 
+### Round 2 live checks (T4, 2026-12-05, dev API on `forgeos`, one API process, UI dev server)
+
+| Check | Command | Result |
+|---|---|---|
+| Extended smoke test, direct | `python scripts/smoke_runs.py` | **32 PASS, 0 FAIL, 1 SKIP** (retry of a failed run: no live failure trigger) |
+| Extended smoke test via UI proxy | `python scripts/smoke_runs.py --ui-base http://localhost:3000` | **32 PASS, 0 FAIL, 1 SKIP**; re-run after adding the foreign-Origin check: 0 failures |
+| Live restart persistence | `python scripts/restart_check.py` + API killed and restarted by hand | **11/11 PASS**: session, paused status, steps/outputs and all events survived; approve after restart → completed |
+| QA suites (T4 slot) | `python -m uv run pytest -q forge-api/tests/test_runs_qa.py forge-control/tests/test_engine_qa.py` | **29 passed** (17 API incl. 3 round-2 tests, 12 engine) |
+| Boundary tests | `python -m uv run pytest -q scripts/tests` | **3 passed** |
+| forge-api suite (T2 slot) | `python -m uv run pytest -q forge-api` | **100 passed** (T2 report) |
+| UI tests / typecheck | `corepack pnpm@12.26.0 --filter forge-ui test` / `typecheck` | **83/83**, clean (T4, with T3's round-2 changes) |
+
 ## Requirement → test mapping
 
 API tests are in `forge-api/tests/`, control tests in `forge-control/tests/`, UI tests in `forge-ui/tests/`.
@@ -49,7 +61,13 @@ API tests are in `forge-api/tests/`, control tests in `forge-control/tests/`, UI
 | Provider factory and fallback | `test_factories.py` (mock default, missing key → labelled mock, unknown name → fallback, Anthropic request shape, refusal/truncation/errors → `ProviderError`, key required) |
 | Decision factory, fallback and timeout | `test_factories.py::test_fallback_on_timeout`, `test_fallback_on_jev_error_and_invalid_decision`, `test_primary_used_when_healthy`, `test_jev_key_never_in_repr`, `test_decision_factory*`, `test_rules_engine_*` |
 | Module boundaries | `scripts/tests/test_boundaries.py` (repo clean, forbidden import detected) + `check_boundaries.py` step in `test.ps1` |
-| Event log polling | `test_runs_qa.py::test_event_polling_with_after_returns_only_newer_events`; UI `run-events.test.ts` |
+| Event log polling | `test_runs_qa.py::test_event_polling_with_after_returns_only_newer_events`, `test_event_query_bounds_are_validated`; UI `run-events.test.ts` |
+| Run history paging (round 2) | `test_runs.py` keyset paging tests (limit bounds 422, unknown or foreign `before` → 404); UI `run-history.test.ts` |
+| Archived / delete guards (round 2) | `test_runs.py` (approve on archived → 409, delete project while a run is `running` → 409); `test_runs_qa.py::test_deleting_project_removes_its_runs_and_history` (non-running runs cascade) |
+| Secret non-exposure | `test_runs_qa.py::test_provider_and_jev_secrets_never_appear_in_api_responses`; `test_factories.py::test_jev_key_never_in_repr` |
+| Malformed input | `test_runs_qa.py::test_malformed_ids_and_unknown_steps`, `test_smuggled_ids_and_status_fields_are_rejected` |
+| Active-run limit (round 2) | `test_runs.py::test_active_run_limit_per_project` (T2; 429 on start and retry above `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`). **Result pending T2's slot run** |
+| Agent log flooding | `test_engine.py` (`BoundedEventSink`: 200 events per step, 2 000-char messages, step key forced; T1 round 2) |
 | API/UI client and visibility | UI `runs_qa.test.ts` (role × status matrix for retry/cancel, CSRF header only on mutations, path encoding, 409/404 → `ApiError`), `runs-api.test.ts`, `runs.test.ts`, `run-components.test.tsx` (SSR states) |
 
 \* = added after the first integrated run; verified in the final-tree run (231 passed).
@@ -69,6 +87,12 @@ API tests are in `forge-api/tests/`, control tests in `forge-control/tests/`, UI
 | 1 | Retry after crash or restart restarted from a stale `current_step_index`, re-running and overwriting completed steps | Medium | Fixed by T1 (`step_started` persists the index) + test |
 | 2 | Retry allowed on archived projects (start is refused there) | Low | Fixed by T1 + test |
 | 3 | Crash path left the running step shown as `running` forever | Nit | Fixed by T1 (marked `interrupted`) |
+| 4 | Round 2: approving re-queues a run without checking `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`, and paused runs aren't counted, so mass approvals can exceed the cap (execution is still limited to 2 worker threads) | Low | **Accepted, documented** (T2 decision): each extra queued run needs a separate human approval; 2 workers means a longer queue, not more parallelism |
+| 5 | Round 2: lock-order deadlock between retry (run → project lock) and project delete (project → cascade into runs); Postgres aborts one transaction, probably a 500 | Low (rare race) | **Open**: T2 will fix after the freeze (both paths lock project → runs) and add a two-thread retry+delete test |
+
+Round 2 also reviewed and found sound: keyset paging and cursor scoping, the delete guard, T1's bounded agent
+event sink, deep-copied step inputs and resume-completeness check (dispatcher includes `failed`/`approved`
+results), and T3's error-state handling (401/403/404 stop polling).
 
 Reviewed and found sound: membership joins on every run query (404 for non-members), editor checks,
 `FOR UPDATE` on decisions, atomic `queued → running` claim, the conditional pause update for cancel at the
@@ -79,6 +103,10 @@ checkpoint, global CSRF coverage, audit with workspace id, and no secrets in the
 
 - Anthropic adapter against the real API (no key; fake client only).
 - JEV (no docs; the adapter always falls back to rules).
-- Browser-driven end-to-end UI test (no Playwright in the repo); covered by unit/SSR tests + live API smoke test.
+- Browser-driven end-to-end UI test (no Playwright in the repo). **Partly closed in round 2:** the full smoke flow
+  runs through the Next.js proxy (`--ui-base`), covering UI→API wiring, cookies and CSRF, but not rendering or clicks.
+- Live recovery of a run interrupted **mid-step** (the mock provider finishes steps instantly, so a restart can't land
+  inside one); covered by pytest `test_restart_recovery_*` and `test_retry_after_crash_*`. Paused-run persistence across
+  a real restart **is** verified live (round 2).
 - Multi-process API behaviour (unsupported by design).
 - Python lint (`ruff` not installed).

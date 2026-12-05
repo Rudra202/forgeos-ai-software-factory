@@ -1,6 +1,6 @@
 /** Pure helpers for presenting workflow runs (no React, unit-tested). */
 
-import type { Role, RunDetail, RunEvent, RunStatus, StepInput, StepStatus } from './api';
+import type { Role, RunDetail, RunEvent, RunStatus, RunSummary, StepInput, StepStatus } from './api';
 
 export type Tone = 'neutral' | 'indigo' | 'green' | 'amber' | 'red';
 
@@ -28,6 +28,31 @@ export function canCancel(run: Pick<RunDetail, 'status' | 'role' | 'cancel_reque
 /** Retry resumes a failed run in place (POST /runs/{id}/retry; the API answers 409 for any other status). */
 export function canRetry(run: Pick<RunDetail, 'status' | 'role'>): boolean {
   return canActOnRuns(run.role) && run.status === 'failed';
+}
+
+/** Poll intervals (ms). Runs waiting for a human change only when someone acts, so they are polled slowly. */
+export const RUN_POLL_MS = 1500;
+export const APPROVAL_POLL_MS = 5000;
+export const RUN_LIST_POLL_MS = 3000;
+export const RUN_LIST_IDLE_POLL_MS = 10000;
+
+/**
+ * How often the run page should poll, or null to stop. Waiting-for-approval runs are still polled so a
+ * decision or cancellation by another user shows up (and a stale approval form is not acted on).
+ */
+export function runPollInterval(run: Pick<RunDetail, 'status' | 'cancel_requested'> | undefined): number | null {
+  if (!run) return null; // not loaded, or failed (e.g. 401 session expired): no polling
+  if (isActive(run.status) || (run.cancel_requested && !isTerminal(run.status))) return RUN_POLL_MS;
+  if (run.status === 'waiting_for_approval') return APPROVAL_POLL_MS;
+  return null;
+}
+
+/** Poll interval for a project's run history, or null when every listed run is finished. */
+export function runListPollInterval(runs: Pick<RunSummary, 'status'>[] | undefined): number | null {
+  if (!runs) return null;
+  if (runs.some((r) => isActive(r.status))) return RUN_LIST_POLL_MS;
+  if (runs.some((r) => r.status === 'waiting_for_approval')) return RUN_LIST_IDLE_POLL_MS;
+  return null;
 }
 
 export function runStatusLabel(status: RunStatus): string {
@@ -125,6 +150,30 @@ export function inputFields(input: StepInput | null): DisplayField[] {
 export function retrySummary(retryCount: number): string {
   if (retryCount <= 0) return '';
   return `Retried ${retryCount} ${retryCount === 1 ? 'time' : 'times'}`;
+}
+
+// ---- run history paging --------------------------------------------------------------------------
+
+/** Page size for GET /projects/{id}/runs (the API default; it allows up to 100). */
+export const RUN_PAGE_SIZE = 50;
+
+/** A page shorter than the requested size is the last one (the API has no has_more flag). */
+export function hasMoreRuns(pageLength: number, limit = RUN_PAGE_SIZE): boolean {
+  return pageLength >= limit;
+}
+
+/**
+ * The history shown: the (polled) newest page followed by older pages loaded on demand. A run can appear
+ * in both when new runs push it off the first page; the first page's copy is newer, so it wins.
+ */
+export function combineRunHistory<T extends { id: string }>(firstPage: T[], older: T[]): T[] {
+  const seen = new Set(firstPage.map((r) => r.id));
+  const rest = older.filter((r) => {
+    if (seen.has(r.id)) return false;
+    seen.add(r.id);
+    return true;
+  });
+  return [...firstPage, ...rest];
 }
 
 // ---- event log paging ----------------------------------------------------------------------------

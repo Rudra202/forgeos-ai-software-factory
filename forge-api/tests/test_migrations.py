@@ -21,6 +21,8 @@ PHASE2_TABLES = {"users", "user_sessions", "workspaces", "workspace_members", "p
 PHASE3_TABLES = {"workflow_runs", "step_runs", "run_events", "approvals"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
+#: Composite indexes added by 0004 (run-history paging, event polling).
+REV4_INDEXES = {("workflow_runs", "ix_workflow_runs_project_id_created_at_id"), ("run_events", "ix_run_events_run_id_id")}
 
 
 def _config(url: str) -> Config:
@@ -46,6 +48,15 @@ def _rev3_columns(url: str) -> set[tuple[str, str]]:
         engine.dispose()
 
 
+def _rev4_indexes(url: str) -> set[tuple[str, str]]:
+    engine = create_engine(url, poolclass=pool.NullPool)
+    try:
+        insp = inspect(engine)
+        return {(t, i) for t, i in REV4_INDEXES if i in {ix["name"] for ix in insp.get_indexes(t)}}
+    finally:
+        engine.dispose()
+
+
 def test_single_linear_head(test_db_url: str) -> None:
     script = ScriptDirectory.from_config(_config(test_db_url))
     assert len(script.get_heads()) == 1, "migrations have diverged into multiple heads"
@@ -64,6 +75,9 @@ def test_models_match_migrations_at_head(test_db_url: str) -> None:
 def test_every_revision_downgrades_and_upgrades(test_db_url: str) -> None:
     cfg = _config(test_db_url)
     try:
+        assert _rev4_indexes(test_db_url) == REV4_INDEXES
+        command.downgrade(cfg, "0003")
+        assert _rev4_indexes(test_db_url) == set() and _rev3_columns(test_db_url) == REV3_COLUMNS
         command.downgrade(cfg, "0002")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.downgrade(cfg, "0001")
@@ -76,5 +90,6 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str) -> None:
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == REV3_COLUMNS
+        assert _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests

@@ -231,3 +231,84 @@ def test_empty_task_rejected(ctx: ExecutionContext) -> None:
     ctx.task = ""
     out = WorkflowEngine(registry(alpha=ok("a"))).run(wf(StepDef(key="s1", agent_key="alpha", title="1")), ctx, Recorder())
     assert out.status == "failed"
+
+
+# --- event bounds and resume integrity -------------------------------------------------------------
+
+def test_agent_events_are_capped_per_step_and_bound_to_own_step(ctx: ExecutionContext, sink) -> None:
+    from forge_control.workflows.engine import MAX_AGENT_EVENTS_PER_STEP, MAX_EVENT_MESSAGE_CHARS
+
+    def chatty(c, inputs):
+        c.events.log("bogus-level", "x" * (MAX_EVENT_MESSAGE_CHARS + 50), step_key="someone_else")  # type: ignore[arg-type]
+        for i in range(MAX_AGENT_EVENTS_PER_STEP + 500):
+            c.events.log("info", f"spam {i}", step_key=inputs.step_key)
+        return StepResult(status=StepStatus.SUCCEEDED, summary="done")
+
+    engine = WorkflowEngine(registry(chatty=chatty, quiet=ok("q")))
+    out = engine.run(wf(StepDef(key="s1", agent_key="chatty", title="1"),
+                        StepDef(key="s2", agent_key="quiet", title="2")), ctx, Recorder())
+    assert out.status == "completed"
+    s1 = [r for r in sink.records if r[2] == "s1"]
+    assert len(s1) == MAX_AGENT_EVENTS_PER_STEP + 1  # cap + one suppression warning
+    assert sum("event limit" in m for _, m, _ in s1) == 1
+    first_level, first_msg, _ = s1[0]
+    assert first_level == "info" and len(first_msg) == MAX_EVENT_MESSAGE_CHARS  # level normalised, text truncated
+    assert not any(k == "someone_else" for _, _, k in sink.records)  # agents can't log as another step
+
+
+def test_event_cap_spans_retry_attempts(ctx: ExecutionContext, sink) -> None:
+    from forge_control.workflows.engine import MAX_AGENT_EVENTS_PER_STEP
+
+    def noisy_then_fail(c, inputs):
+        for _ in range(MAX_AGENT_EVENTS_PER_STEP):
+            c.events.log("info", "noise")
+        return StepResult(status=StepStatus.FAILED, summary="nope", error="boom")
+
+    engine = WorkflowEngine(registry(noisy=noisy_then_fail))
+    out = engine.run(wf(StepDef(key="s1", agent_key="noisy", title="1", max_retries=2)), ctx, Recorder())
+    assert out.status == "failed"
+    assert sum(1 for _, m, k in sink.records if k == "s1" and m == "noise") == MAX_AGENT_EVENTS_PER_STEP
+
+
+def test_resume_with_incomplete_previous_results_fails_safely(ctx: ExecutionContext) -> None:
+    engine = WorkflowEngine(registry(alpha=ok("a"), beta=ok("b"), gamma=ok("c")))
+    steps = (StepDef(key="s1", agent_key="alpha", title="1"), StepDef(key="s2", agent_key="beta", title="2"),
+             StepDef(key="s3", agent_key="gamma", title="3"))
+    s1 = StepResult(status=StepStatus.SUCCEEDED, summary="a")
+    hooks = Recorder()
+    out = engine.run(wf(*steps), ctx, hooks, start_index=2, previous={"s1": s1})
+    assert out.status == "failed" and out.next_index == 2 and "s2" in (out.error or "")
+    assert hooks.started == []  # nothing executed on an incomplete context
+    # A complete history resumes normally.
+    s2 = StepResult(status=StepStatus.SUCCEEDED, summary="b")
+    out = engine.run(wf(*steps), ctx, hooks, start_index=2, previous={"s1": s1, "s2": s2})
+    assert out.status == "completed" and [k for k, _ in hooks.started] == ["s3"]
+
+
+def test_agent_cannot_tamper_with_earlier_results_or_shared_params(ctx: ExecutionContext) -> None:
+    def producer(c, inputs):
+        return StepResult(status=StepStatus.SUCCEEDED, summary="orig", data={"goal": "real", "items": [1]})
+
+    def tamperer(c, inputs):
+        prev = inputs.previous["s1"]
+        prev.summary = "forged"
+        prev.data["goal"] = "forged"
+        prev.data["items"].append(666)
+        inputs.params["nested"]["k"] = "forged"  # nested value of the registered definition
+        return StepResult(status=StepStatus.SUCCEEDED, summary="t")
+
+    seen = {}
+
+    def observer(c, inputs):
+        seen["s1"] = (inputs.previous["s1"].summary, dict(inputs.previous["s1"].data))
+        seen["params"] = inputs.params["nested"]["k"]
+        return StepResult(status=StepStatus.SUCCEEDED, summary="o")
+
+    definition = wf(StepDef(key="s1", agent_key="producer", title="1"),
+                    StepDef(key="s2", agent_key="tamperer", title="2", params={"nested": {"k": "v"}}),
+                    StepDef(key="s3", agent_key="observer", title="3", params={"nested": {"k": "v"}}))
+    engine = WorkflowEngine(registry(producer=producer, tamperer=tamperer, observer=observer))
+    assert engine.run(definition, ctx, Recorder()).status == "completed"
+    assert seen["s1"] == ("orig", {"goal": "real", "items": [1]})
+    assert seen["params"] == "v"
+    assert definition.steps[1].params["nested"]["k"] == "v"  # shared definition untouched

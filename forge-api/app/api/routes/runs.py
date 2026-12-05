@@ -17,8 +17,9 @@ from app.schemas.runs import (
     RunSummaryOut,
     StepOut,
 )
-from app.security.deps import DB, Client, CurrentUser
+from app.security.deps import DB, AppSettings, Client, CurrentUser
 from app.services import runs as service
+from app.services.runs import RUN_NOT_FOUND
 from app.services.tenancy import project_access
 
 router = APIRouter(tags=["runs"])
@@ -42,20 +43,28 @@ async def _detail(db, run, role: str) -> RunDetailOut:
 
 @router.post("/projects/{project_id}/runs", response_model=RunDetailOut, status_code=status.HTTP_201_CREATED)
 async def start_run(project_id: uuid.UUID, body: RunCreate, request: Request, user: CurrentUser, db: DB,
-                    client: Client) -> RunDetailOut:
+                    client: Client, settings: AppSettings) -> RunDetailOut:
     selection = request.app.state.provider_selection
     run = await service.start_run(
         db, user, project_id, workflow_key=body.workflow_key, task=body.task, dispatcher=request.app.state.dispatcher,
         provider_name=selection.active, provider_simulated=selection.simulated, ip=client.ip,
+        max_active=settings.max_active_runs_per_project,
     )
     access = await service.run_access(db, user, run.id)
     return await _detail(db, access.run, access.role)
 
 
 @router.get("/projects/{project_id}/runs", response_model=list[RunSummaryOut])
-async def list_runs(project_id: uuid.UUID, user: CurrentUser, db: DB) -> list[RunSummaryOut]:
+async def list_runs(
+    project_id: uuid.UUID, user: CurrentUser, db: DB,
+    before: Annotated[uuid.UUID | None, Query(description="Id of the last run on the previous page")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[RunSummaryOut]:
     await project_access(db, user, project_id)
-    return [RunSummaryOut.model_validate(r) for r in await repo.list_runs_for_project(db, project_id)]
+    runs = await repo.list_runs_for_project(db, project_id, limit=limit, before=before)
+    if runs is None:
+        raise NotFound(RUN_NOT_FOUND)
+    return [RunSummaryOut.model_validate(r) for r in runs]
 
 
 @router.get("/runs/{run_id}", response_model=RunDetailOut)
@@ -100,8 +109,10 @@ async def reject(run_id: uuid.UUID, body: RejectionIn, request: Request, user: C
 
 
 @router.post("/runs/{run_id}/retry", response_model=RunDetailOut)
-async def retry(run_id: uuid.UUID, request: Request, user: CurrentUser, db: DB, client: Client) -> RunDetailOut:
-    run = await service.retry(db, user, run_id, dispatcher=request.app.state.dispatcher, ip=client.ip)
+async def retry(run_id: uuid.UUID, request: Request, user: CurrentUser, db: DB, client: Client,
+                settings: AppSettings) -> RunDetailOut:
+    run = await service.retry(db, user, run_id, dispatcher=request.app.state.dispatcher, ip=client.ip,
+                              max_active=settings.max_active_runs_per_project)
     return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
 
 

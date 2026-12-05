@@ -25,8 +25,11 @@ class PromptedAgent(Agent):
     instructions: ClassVar[str]
     #: Structured output contract; the first field is used as the step summary.
     output_schema: ClassVar[Mapping[str, FieldType]]
-    max_tokens: ClassVar[int] = 4000
-    timeout_s: ClassVar[float] = 120.0
+    # Current Claude models think adaptively and thinking tokens count toward max_tokens, so a small
+    # cap truncates structured answers (reported as a ProviderError). 16k is the recommended
+    # non-streaming ceiling; the timeout leaves room for adaptive thinking on hard tasks.
+    max_tokens: ClassVar[int] = 16_000
+    timeout_s: ClassVar[float] = 300.0
 
     def build_prompt(self, ctx: ExecutionContext, inputs: StepInputs) -> str:
         parts = [f"Developer task:\n{ctx.task}"]

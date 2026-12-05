@@ -68,6 +68,10 @@ describe('RetryRunButton', () => {
     }
   });
 
+  it('is hidden on archived projects (the API refuses with 409)', () => {
+    expect(html(<RetryRunButton run={run({ status: 'failed' })} onRetried={noop} projectArchived />)).toBe('');
+  });
+
   it('renders nothing for viewers or for runs that did not fail', () => {
     expect(html(<RetryRunButton run={run({ status: 'failed', role: 'viewer' })} onRetried={noop} />)).toBe('');
     expect(html(<RetryRunButton run={run({ status: 'completed' })} onRetried={noop} />)).toBe('');
@@ -83,6 +87,13 @@ describe('ApprovalPanel', () => {
     expect(out).toContain('Approve and continue');
     expect(out).toContain('Reject');
     expect(out).toContain('Comment (required to reject)');
+  });
+
+  it('on an archived project offers reject only, and says why', () => {
+    const out = html(<ApprovalPanel run={run(waiting)} onDecided={noop} projectArchived />);
+    expect(out).not.toContain('Approve and continue');
+    expect(out).toContain('Reject');
+    expect(out).toContain('This project is archived');
   });
 
   it('tells viewers an editor must decide and offers no buttons', () => {
@@ -168,6 +179,16 @@ describe('retry history', () => {
 
   it('renders nothing for runs that were never retried', () => {
     expect(html(<RetryHistoryNote run={{ retry_count: 0, last_retried_at: null }} />)).toBe('');
+  });
+
+  it('offers "Load older runs" only when more may exist, and shows paging errors with a retry', () => {
+    const { steps: _s, approvals: _a, ...summary } = run();
+    expect(html(<RunList runs={[summary]} hasMore onLoadOlder={noop} />)).toContain('Load older runs');
+    expect(html(<RunList runs={[summary]} hasMore={false} onLoadOlder={noop} />)).not.toContain('Load older runs');
+    const failed = html(<RunList runs={[summary]} hasMore olderError="The run list changed; refresh to start again." onLoadOlder={noop} />);
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain('The run list changed');
+    expect(failed).not.toContain('Load older runs');
   });
 
   it('marks retried runs in the history list', () => {

@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     execution_mode: Literal["disabled", "static", "docker"] = "disabled"
     #: Background threads executing workflow runs in this API process.
     run_workers: int = 2
+    #: Queued + running runs allowed per project at once (each run makes LLM calls and occupies a worker).
+    #: Runs paused for approval don't count. Starting more returns 429.
+    max_active_runs_per_project: int = 5
 
     @property
     def cookie_secure(self) -> bool:
