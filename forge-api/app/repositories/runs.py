@@ -27,7 +27,8 @@ async def get_run_for_user(
         .where(WorkflowRun.id == run_id, WorkspaceMember.user_id == user_id)
     )
     if lock:
-        stmt = stmt.with_for_update(of=WorkflowRun)
+        # populate_existing: an earlier unlocked read in this session must not leave stale attributes.
+        stmt = stmt.with_for_update(of=WorkflowRun).execution_options(populate_existing=True)
     row = (await db.execute(stmt)).first()
     return RunAccess(row[0], row[1]) if row else None
 

@@ -534,6 +534,78 @@ def test_active_run_limit_per_project(app, user_a, project_a) -> None:
     assert wait_for(user_a, start(user_a, project_a["id"])["id"], {"waiting_for_approval"})
 
 
+def test_approve_that_requeues_counts_against_active_run_limit(app, user_a, project_a) -> None:
+    from forge_control.workflows import StepDef, WorkflowDefinition
+
+    # Built-in workflows approve on their last step (approval completes the run); this one resumes after it.
+    app.state.dispatcher.registries.workflows.register("gated_flow", WorkflowDefinition(
+        key="gated_flow", name="Gated", description="Approval in the middle",
+        steps=(StepDef(key="requirements", agent_key="project_manager", title="Req", requires_approval=True),
+               StepDef(key="architecture", agent_key="architect", title="Arch"))))
+    app.state.settings.max_active_runs_per_project = 1
+    r1 = wait_for(user_a, start(user_a, project_a["id"], workflow="gated_flow")["id"], {"waiting_for_approval"})
+    r2 = wait_for(user_a, start(user_a, project_a["id"], workflow="gated_flow")["id"], {"waiting_for_approval"})
+
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(request):
+        entered.set()
+        gate.wait(10)
+        return MockProvider._default_text(request)
+
+    set_provider(app, MockProvider(slow))
+    try:
+        assert user_a.post(f"{API}/runs/{r1['id']}/approve", json={"step_key": "requirements"}).status_code == 200
+        assert entered.wait(10)  # r1 re-queued and executing: the project is at its limit
+        res = user_a.post(f"{API}/runs/{r2['id']}/approve", json={"step_key": "requirements"})
+        assert res.status_code == 429 and "limit 1" in res.json()["detail"]
+        assert user_a.get(f"{API}/runs/{r2['id']}").json()["status"] == "waiting_for_approval"  # nothing recorded
+        assert user_a.get(f"{API}/runs/{r2['id']}").json()["approvals"] == []
+    finally:
+        gate.set()
+    assert wait_for(user_a, r1["id"], TERMINAL)["status"] == "completed"
+    assert user_a.post(f"{API}/runs/{r2['id']}/approve", json={"step_key": "requirements"}).status_code == 200
+    assert wait_for(user_a, r2["id"], TERMINAL)["status"] == "completed"
+
+
+def test_concurrent_retry_and_project_delete_never_deadlock(app, user_a, make_client) -> None:
+    """Retry and delete both lock project -> run; opposite orders used to be able to deadlock (500)."""
+    from api_helpers import PASSWORD
+
+    second = make_client()
+    assert second.post(f"{API}/auth/login", json={"email": "alice@example.com", "password": PASSWORD}).status_code == 200
+    set_provider(app, MockProvider(lambda r: "not JSON" if "software architect" in r.messages[0].content
+                                   else MockProvider._default_text(r)))
+    for i in range(4):
+        project = project_for(user_a, f"Race {i}")
+        run = wait_for(user_a, start(user_a, project["id"])["id"], TERMINAL)
+        assert run["status"] == "failed"
+        barrier, results, errors = threading.Barrier(2), {}, []
+
+        def call(name, fn):
+            try:
+                barrier.wait(5)
+                results[name] = fn().status_code
+            except Exception as exc:  # noqa: BLE001 - surfaced below; TestClient re-raises server errors
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
+
+        threads = [
+            threading.Thread(target=call, args=("retry", lambda: user_a.post(f"{API}/runs/{run['id']}/retry"))),
+            threading.Thread(target=call, args=("delete", lambda: second.delete(
+                f"{API}/projects/{project['id']}", params={"confirm": project["name"]}))),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert not errors, errors
+        assert results["retry"] in (200, 404) and results["delete"] in (204, 409), results
+        if results["delete"] == 204:
+            assert user_a.get(f"{API}/runs/{run['id']}").status_code == 404
+        else:  # retry won and its run was executing; the project and run survive
+            assert user_a.get(f"{API}/runs/{run['id']}").status_code == 200
+
+
 def test_run_state_survives_new_app_instance(user_a, project_a, settings) -> None:
     from fastapi.testclient import TestClient
 

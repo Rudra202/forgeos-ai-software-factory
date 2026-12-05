@@ -151,6 +151,8 @@ async def delete_project(db: AsyncSession, user: User, project_id: uuid.UUID, *,
     access = await project_access(db, user, project_id, "owner")
     if confirm != access.project.name:
         raise Conflict("Confirmation does not match the project name")
+    # Lock order project -> runs, the same as run retry/approve, so the two can never deadlock.
+    await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
     # Deleting cascades to workflow runs. Never pull rows out from under a run a worker is executing.
     # Locking queued runs too stops a worker claiming one between this check and the delete: its claim
     # UPDATE waits for this transaction, then finds no row. Paused and finished runs are safe to delete.

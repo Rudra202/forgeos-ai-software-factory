@@ -11,6 +11,7 @@ import { useRunEvents } from '@/features/runs/useRunEvents';
 import { ApprovalHistory, ApprovalPanel, EventLog, RetryHistoryNote, RetryRunButton, RunStatusBadge, RunTimeline, SimulatedBadge } from '@/features/runs/components';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
+import { actionErrorMessage } from '@/lib/api';
 import { canActOnRuns, canCancel, formatDuration, isTerminal, runPollInterval } from '@/lib/runs';
 
 export default function RunPage() {
@@ -69,14 +70,14 @@ export default function RunPage() {
     setActionError(undefined);
     const result = await mutate(() => runsApi.cancel(r.id));
     if (result.ok) refresh();
-    else setActionError(result.error.message);
+    else setActionError(actionErrorMessage(result.error));
   }
 
   async function runAgain() {
     setActionError(undefined);
     const result = await mutate(() => runsApi.start(r.project_id, { workflow_key: r.workflow_key, task: r.task }));
     if (result.ok) router.push(`/runs/${result.data.id}`);
-    else setActionError(result.error.message);
+    else setActionError(actionErrorMessage(result.error));
   }
 
   return (

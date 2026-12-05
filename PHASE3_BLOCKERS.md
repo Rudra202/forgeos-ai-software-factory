@@ -14,11 +14,13 @@ None of these block the Phase 3 deliverable. Each has a working, documented fall
 
 ## Open findings
 
-- LOW: a retry and a project delete on the same project at the same moment can deadlock (Postgres aborts one
-  request). Owner T2; fix planned after the round-2 freeze (lock order project → runs on both paths, plus a
-  concurrency test).
+None.
 
 ## Resolved during Phase 3
+
+- Retry vs project-delete deadlock (T4 finding 5). **Fixed by T2:** consistent project → run lock order, plus a
+  concurrency regression test that reproduced the deadlock before the fix.
+- Approvals bypassing the active-run cap (T4 finding 4). **Fixed by T2:** re-queueing approvals are capped (429).
 
 - Step inputs were not exposed by the API. **Resolved in the API by T2:** migration `0003` adds a
   `step_runs.input` snapshot (params + which earlier steps a step received), returned by the step and run

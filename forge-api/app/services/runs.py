@@ -33,6 +33,17 @@ async def run_access(db: AsyncSession, user: User, run_id: uuid.UUID, minimum: s
     return access
 
 
+async def _run_access_project_first(db: AsyncSession, user: User, run_id: uuid.UUID) -> RunAccess:
+    """Editor access to a run with its project row locked, then the run row locked.
+
+    Lock order is always project -> run (start: project; delete_project: project -> runs). Taking the run
+    first here would deadlock against a project delete, whose cascade needs the run row.
+    """
+    unlocked = await run_access(db, user, run_id, "editor")  # 404/403 before taking any lock
+    await db.execute(select(Project.id).where(Project.id == unlocked.run.project_id).with_for_update())
+    return await run_access(db, user, run_id, "editor", lock=True)
+
+
 async def _enforce_active_limit(db: AsyncSession, project_id: uuid.UUID, max_active: int) -> None:
     """Refuse to queue more work while the project already has ``max_active`` runs queued or running.
 
@@ -83,9 +94,9 @@ async def start_run(
 
 async def decide(
     db: AsyncSession, user: User, run_id: uuid.UUID, *, step_key: str, approve: bool, comment: str,
-    dispatcher: RunDispatcher, ip: str | None,
+    dispatcher: RunDispatcher, ip: str | None, max_active: int,
 ) -> WorkflowRun:
-    access = await run_access(db, user, run_id, "editor", lock=True)
+    access = await _run_access_project_first(db, user, run_id)
     run = access.run
     workspace_id = await _workspace_of(db, run)
     if run.status != "waiting_for_approval":
@@ -100,6 +111,10 @@ async def decide(
     step = next((s for s in steps if s.step_key == step_key), None)
     if step is None or step.status != "awaiting_approval":
         raise Conflict("That step is not awaiting approval")
+
+    if approve and run.current_step_index < len(steps):
+        # Approval re-queues the run, so it counts against the cap like start and retry.
+        await _enforce_active_limit(db, run.project_id, max_active)
 
     decision = "approved" if approve else "rejected"
     db.add(Approval(run_id=run.id, step_run_id=step.id, user_id=user.id, decision=decision, comment=comment))
@@ -157,7 +172,7 @@ async def retry(db: AsyncSession, user: User, run_id: uuid.UUID, *, dispatcher: 
     interrupted step and everything after it are reset to ``pending``. Only ``failed`` runs qualify:
     rejected and cancelled runs reflect a human decision and must be started afresh.
     """
-    access = await run_access(db, user, run_id, "editor", lock=True)
+    access = await _run_access_project_first(db, user, run_id)
     run = access.run
     project = await db.get(Project, run.project_id)
     assert project is not None

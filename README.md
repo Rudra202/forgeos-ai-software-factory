@@ -96,7 +96,7 @@ retrying need the **editor** role. Approvals, rejections, cancellations and retr
 
 | Method & path | Purpose |
 |---|---|
-| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`); 429 when the project already has `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` (default 5) runs queued or running |
+| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`); 429 when the project already has `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` (default 5) runs queued or running (also applies to retry and to approvals that re-queue a run) |
 | `GET /projects/{id}/runs?before=&limit=` | Run history for a project, newest first; keyset paging (`before` = last run id of the previous page, `limit` 1–100, default 50) |
 | `GET /runs/{id}` | Run detail with steps |
 | `GET /runs/{id}/steps/{step_key}` | One step's output, error and attempts |

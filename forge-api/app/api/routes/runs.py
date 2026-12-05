@@ -94,17 +94,19 @@ async def list_events(
 
 @router.post("/runs/{run_id}/approve", response_model=RunDetailOut)
 async def approve(run_id: uuid.UUID, body: ApprovalDecisionIn, request: Request, user: CurrentUser, db: DB,
-                  client: Client) -> RunDetailOut:
+                  client: Client, settings: AppSettings) -> RunDetailOut:
     run = await service.decide(db, user, run_id, step_key=body.step_key, approve=True, comment=body.comment,
-                               dispatcher=request.app.state.dispatcher, ip=client.ip)
+                               dispatcher=request.app.state.dispatcher, ip=client.ip,
+                               max_active=settings.max_active_runs_per_project)
     return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
 
 
 @router.post("/runs/{run_id}/reject", response_model=RunDetailOut)
 async def reject(run_id: uuid.UUID, body: RejectionIn, request: Request, user: CurrentUser, db: DB,
-                 client: Client) -> RunDetailOut:
+                 client: Client, settings: AppSettings) -> RunDetailOut:
     run = await service.decide(db, user, run_id, step_key=body.step_key, approve=False, comment=body.comment,
-                               dispatcher=request.app.state.dispatcher, ip=client.ip)
+                               dispatcher=request.app.state.dispatcher, ip=client.ip,
+                               max_active=settings.max_active_runs_per_project)
     return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
 
 

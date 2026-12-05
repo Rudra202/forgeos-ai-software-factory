@@ -5,7 +5,7 @@ import { useState, type FormEvent } from 'react';
 
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, LoadingState, TextArea, formatDate } from '@/components/ui';
 import { useMutation } from '@/hooks/useApiData';
-import type { RunDetail, RunEvent, RunStep, RunSummary, Workflow } from '@/lib/api';
+import { actionErrorMessage, type RunDetail, type RunEvent, type RunStep, type RunSummary, type Workflow } from '@/lib/api';
 import type { DisplayField } from '@/lib/runs';
 import {
   canActOnRuns,
@@ -59,7 +59,7 @@ export function StartRunForm({
     setError(undefined);
     const result = await run(() => runsApi.start(projectId, { workflow_key: workflowKey, task: trimmed }));
     if (result.ok) onStarted(result.data);
-    else setError(result.error.message);
+    else setError(actionErrorMessage(result.error)); // task and workflow stay as typed
   }
 
   if (workflows.length === 0) return <EmptyState title="No workflows registered" />;
@@ -281,7 +281,7 @@ export function ApprovalPanel({
     const body = { step_key: step!.step_key, comment: comment.trim() };
     const result = await mutate(() => (approve ? runsApi.approve(run.id, body) : runsApi.reject(run.id, body)));
     if (result.ok) onDecided(result.data);
-    else setError(result.error.message);
+    else setError(actionErrorMessage(result.error)); // the comment is kept for another try
   }
 
   return (
@@ -350,7 +350,7 @@ export function RetryRunButton({
     setError(undefined);
     const result = await mutate(() => runsApi.retry(run.id));
     if (result.ok) onRetried(result.data);
-    else setError(result.error.message);
+    else setError(actionErrorMessage(result.error));
   }
 
   return (

@@ -6,12 +6,20 @@ concurrent runs can't corrupt each other.
 
 ## Results
 
+**Final (round 2), commit `b161eb3`:** `./scripts/test.ps1` passed on the frozen tree (T1): module boundaries OK,
+**244 pytest passed** (incl. T2's `test_active_run_limit_per_project`), alembic no drift, **vitest 85/85**, tsc
+clean, `next build` OK. Dev DB at `0004 (head)`. Live `scripts/smoke_runs.py` against that exact code: all PASS,
+1 SKIP (failed-run retry), no tracebacks. Commit verified by T4: 37 files, no `.env`, build output, logs or
+databases; `.env.example` placeholders only; the only key-like strings are labelled test canaries/fakes.
+
+The table below is the round-1 record (commit `102bef1`), kept for history.
+
 | Check | Command | Result | Run by / when |
 |---|---|---|---|
 | Module boundaries | `python -m uv run python scripts/check_boundaries.py` (in `test.ps1`) | OK | T1, final tree |
-| Python tests (all) | `python -m uv run pytest -q` (in `test.ps1`) | **231 passed** | T1, final tree: includes all 14 `test_runs_qa.py` tests, `test_engine_qa.py`, `test_migrations.py` (round-trip through 0003) |
+| Python tests (all) | `python -m uv run pytest -q` (in `test.ps1`) | **231 passed** | T1, round-1 tree: includes all 14 `test_runs_qa.py` tests, `test_engine_qa.py`, `test_migrations.py` (round-trip through 0003) |
 | Migration drift | `python -m uv run alembic -c forge-api/alembic.ini check` | No new upgrade operations | T1, final tree |
-| UI unit + component tests | `corepack pnpm@12.26.0 --filter forge-ui test` | **69/69** (7 files) | T1, final tree |
+| UI unit + component tests | `corepack pnpm@12.26.0 --filter forge-ui test` | **69/69** (7 files) | T1, round-1 tree |
 | TypeScript | `corepack pnpm@12.26.0 --filter forge-ui typecheck` | clean | T1, final tree |
 | Production build | `corepack pnpm@12.26.0 --filter forge-ui build` | OK | T1, final tree |
 | Full validation | `./scripts/test.ps1` | **EXIT 0, "All checks passed."** | T1, final tree |
@@ -66,11 +74,12 @@ API tests are in `forge-api/tests/`, control tests in `forge-control/tests/`, UI
 | Archived / delete guards (round 2) | `test_runs.py` (approve on archived → 409, delete project while a run is `running` → 409); `test_runs_qa.py::test_deleting_project_removes_its_runs_and_history` (non-running runs cascade) |
 | Secret non-exposure | `test_runs_qa.py::test_provider_and_jev_secrets_never_appear_in_api_responses`; `test_factories.py::test_jev_key_never_in_repr` |
 | Malformed input | `test_runs_qa.py::test_malformed_ids_and_unknown_steps`, `test_smuggled_ids_and_status_fields_are_rejected` |
-| Active-run limit (round 2) | `test_runs.py::test_active_run_limit_per_project` (T2; 429 on start and retry above `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`). **Result pending T2's slot run** |
+| Concurrency / deadlock | `test_runs.py::test_concurrent_retry_and_project_delete_never_deadlock`; `test_runs_qa.py::test_concurrent_approvals_produce_exactly_one_decision` |
+| Active-run limit (round 2) | `test_runs.py::test_active_run_limit_per_project` (T2; 429 on start and retry above `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`). **Passed** in the round-2 final run (244); approve re-queue cap: `test_approve_that_requeues_counts_against_active_run_limit`; UI 429 handling: `rate-limit.test.ts` (T3) |
 | Agent log flooding | `test_engine.py` (`BoundedEventSink`: 200 events per step, 2 000-char messages, step key forced; T1 round 2) |
 | API/UI client and visibility | UI `runs_qa.test.ts` (role × status matrix for retry/cancel, CSRF header only on mutations, path encoding, 409/404 → `ApiError`), `runs-api.test.ts`, `runs.test.ts`, `run-components.test.tsx` (SSR states) |
 
-\* = added after the first integrated run; verified in the final-tree run (231 passed).
+\* = added after the first integrated run; verified in the round-1 final run (231 passed) and again in round 2 (244 passed).
 
 ## Integration verification (T4)
 
@@ -87,8 +96,8 @@ API tests are in `forge-api/tests/`, control tests in `forge-control/tests/`, UI
 | 1 | Retry after crash or restart restarted from a stale `current_step_index`, re-running and overwriting completed steps | Medium | Fixed by T1 (`step_started` persists the index) + test |
 | 2 | Retry allowed on archived projects (start is refused there) | Low | Fixed by T1 + test |
 | 3 | Crash path left the running step shown as `running` forever | Nit | Fixed by T1 (marked `interrupted`) |
-| 4 | Round 2: approving re-queues a run without checking `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`, and paused runs aren't counted, so mass approvals can exceed the cap (execution is still limited to 2 worker threads) | Low | **Accepted, documented** (T2 decision): each extra queued run needs a separate human approval; 2 workers means a longer queue, not more parallelism |
-| 5 | Round 2: lock-order deadlock between retry (run → project lock) and project delete (project → cascade into runs); Postgres aborts one transaction, probably a 500 | Low (rare race) | **Open**: T2 will fix after the freeze (both paths lock project → runs) and add a two-thread retry+delete test |
+| 4 | Round 2: approving re-queues a run without checking `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`, and paused runs aren't counted, so mass approvals can exceed the cap (execution is still limited to 2 worker threads) | Low | **Fixed by T2** (T1 decision): an approval that re-queues a run now returns 429 over the cap; final-step approvals (which complete the run) aren't limited. Test `test_approve_that_requeues_counts_against_active_run_limit` |
+| 5 | Round 2: lock-order deadlock between retry (run → project lock) and project delete (project → cascade into runs); Postgres aborts one transaction, probably a 500 | Low (rare race) | **Fixed by T2**: every path locks the project row before run rows. Test `test_concurrent_retry_and_project_delete_never_deadlock` reproduced psycopg `DeadlockDetected` with the old order and passes with the fix. forge-api 103 passed (T2) |
 
 Round 2 also reviewed and found sound: keyset paging and cursor scoping, the delete guard, T1's bounded agent
 event sink, deep-copied step inputs and resume-completeness check (dispatcher includes `failed`/`approved`

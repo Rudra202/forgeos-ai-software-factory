@@ -64,7 +64,7 @@ afterwards completes the run.
 | `FORGE_DECISION_ENGINE` | `rules` | `rules`, `mock` or `jev` |
 | `FORGE_DECISION_TIMEOUT_SECONDS` | `5.0` | Hard timeout for the primary decision engine before rules answer |
 | `FORGE_JEV_BASE_URL` / `FORGE_JEV_API_KEY` | unset | JEV adapter settings (see [jev-integration.md](jev-integration.md)) |
-| `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` | `5` | Runs `queued` or `running` at once per project. Starting or retrying beyond it returns **429** with `Retry-After: 30`. Approving a paused run isn't capped |
+| `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` | `5` | Runs `queued` or `running` at once per project. Starting, retrying, or approving a step that resumes later steps returns **429** with `Retry-After: 30` above it. Approving the final step (completes the run) isn't limited |
 
 The dashboard's *Platform mode* panel (`GET /api/v1/platform`) shows the active provider, the decision engine,
 and any fallback reason.

@@ -11,6 +11,8 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly fieldErrors: Record<string, string> = {},
+    /** Seconds from the response's Retry-After header (e.g. 429 rate limits), when present. */
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -49,6 +51,26 @@ export function parseErrorDetail(detail: unknown, fallback: string): { message: 
   return { message: fallback, fields: {} };
 }
 
+/** Parse a Retry-After header: delay-seconds or an HTTP date. Returns whole seconds (≥ 0), or undefined. */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  // HTTP dates name the day/month ("Sat, 05 Dec 2026 10:00:45 GMT"); without this check Date.parse
+  // would accept junk such as "-5" as a year.
+  if (!/[a-z]/i.test(trimmed)) return undefined;
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.ceil((date - now) / 1000));
+}
+
+/** Message for a failed action: the API's detail, plus when to retry if the API said so (429 / Retry-After). */
+export function actionErrorMessage(err: ApiError): string {
+  if (err.status === 429 && err.retryAfterSeconds !== undefined) {
+    return `${err.message} Try again in ${err.retryAfterSeconds} s.`;
+  }
+  return err.message;
+}
+
 export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('://')) {
     throw new ApiError('Invalid API path', 0);
@@ -85,7 +107,7 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
     } catch {
       /* non-JSON error body (e.g. proxy error) */
     }
-    throw new ApiError(parsed.message, res.status, parsed.fields);
+    throw new ApiError(parsed.message, res.status, parsed.fields, parseRetryAfter(res.headers.get('Retry-After')));
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

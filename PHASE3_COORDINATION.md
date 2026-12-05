@@ -160,6 +160,20 @@ _Append: `date — terminal — request — status`._
   (`waiting_for_approval`) runs don't count; approve is never limited. Check is serialised per project
   (project row lock). — implemented, compile/import ok; pytest pending slot.
 - 2026-12-05 — T4 — Round 2: T4 updated `.env.example` (unowned template; comments only + `FORGE_DECISION_ENGINE=rules`, `FORGE_DECISION_TIMEOUT_SECONDS`, `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT`); no secrets. — done.
+- 2026-12-05 — T2 — Round 3:
+  - **Lock order is now always project row → run row(s)** (start: project; retry/approve/reject: project → run;
+    delete_project: project → queued/running runs → delete; cancel: run only, takes no project lock). Fixes
+    T4 finding 5 (retry vs delete deadlock → 500); regression test reproduced `DeadlockDetected` with the old
+    order before the fix.
+  - **Approve that re-queues a run now counts against the cap** (T4 finding 4): `POST /runs/{id}/approve` → **429**
+    (`Retry-After: 30`, same detail) when the project already has `max_active_runs_per_project` runs
+    queued/running. Approving a workflow's *last* step completes the run (queues nothing) and is never limited;
+    both built-in workflows approve on their last step, so in practice this affects custom workflows only.
+    Reject is never limited.
+  - **Decision: paused (`waiting_for_approval`) runs do NOT count** toward the cap. They hold no worker and make
+    no LLM calls; counting them would let unanswered approvals block all new work. The cap bounds queued +
+    running work, and every path into `queued` (start, retry, approve) now checks it.
+  - forge-api pytest: 103 passed (forgeos_test). — done.
 
 ## 7. Status log
 
@@ -185,3 +199,6 @@ _Append: `time — terminal — status`._
   pytest 231 passed, alembic no drift, vitest 69/69, tsc clean, next build OK). Dev DB → `0003 (head)`;
   live smoke 15/15 PASS. Integration commit created by T1.
 - 22:50 — T2 — round 2 done, forge-api pytest 100 passed on forgeos_test; slot → T4.
+- 22:56 — T1 — Round-2 integration commit **b161eb3**: test.ps1 EXIT 0 (pytest 244, no drift, vitest 85/85, tsc, build); dev DB 0004; live smoke all PASS (1 SKIP). Freeze lifted. Round 3: T2 findings 4/5 (slot → T2), T3 429 handling, T4 verification.
+- 23:00 — T2 — round 3 done (lock order + approve cap), forge-api 103 passed; slot → T1.
+- 23:03 — T1 — Round-3 validation: test.ps1 EXIT 0 (pytest 246, no drift, vitest 92/92, tsc, build). Live smoke: run 1 aborted at 'approve from a foreign Origin' with a client-side WinError 10053 (request never processed); 60/60 direct foreign-Origin requests returned 403; rerun 33 PASS / 0 FAIL / 1 SKIP. Logged as a smoke-script robustness item for T4. Round-3 commit by T1.
