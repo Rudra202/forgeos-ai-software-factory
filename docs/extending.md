@@ -1,8 +1,14 @@
 # Extending ForgeOS
 
 Every extension is: **implement an interface → register it**. No API or engine edits.
-(Phase 3 adds a single `forge_control/registry/bootstrap.py` where built-ins are registered;
-until then, register into the registry objects directly.)
+Built-ins are registered in one place: `forge-control/forge_control/registry/bootstrap.py`.
+`build_default_registries()` validates that every workflow references registered agents and every
+agent's required tools exist; forge-api calls it at startup and serves the result at
+`GET /api/v1/agents` and `/workflows`, so the UI picks up new entries automatically.
+
+Worked example already in the repo: `SecurityAuditorAgent`
+(`forge_control/agents/examples/security_auditor.py`) plus the `security_review` workflow
+(`forge_control/workflows/builtin.py`) — added with one registration line each.
 
 ## Add an agent
 
@@ -90,6 +96,16 @@ tools.add(LineCountTool(repo))
 
 An agent receives a tool only if it lists the key in `required_tools` and the workflow step grants
 the tool's permissions.
+
+## Wiring real external services (not connected yet)
+
+| Service | Where it plugs in | What's needed |
+|---|---|---|
+| Real LLM (Anthropic, OpenAI-compatible, …) | New `LLMProvider` in `forge_control/providers/`; forge-api picks it from `FORGE_LLM_PROVIDER` and passes `FORGE_LLM_API_KEY` to its constructor (Phase 3 provider factory) | A real **API key** from the vendor's developer console. A chat subscription (e.g. Claude Pro/Max or Claude Code login) is *not* an API key. |
+| JEV decision engine | `JevDecisionEngine(DecisionEngine)` in `forge_control/decisions/jev.py`, wrapped by the rule-based fallback | JEV API documentation and a non-production credential — see `docs/jev-integration.md` |
+| GitHub | `forge-api/app/integrations/github/` implementing the `RepoReader` port; tokens encrypted with `cryptography` (Fernet) | A fine-grained PAT (or GitHub App) per project; added in Phase 4 |
+
+Until configured, the mocks stay active and the UI labels them as simulated.
 
 ## Add an integration
 

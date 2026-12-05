@@ -1,5 +1,5 @@
-# Installs ForgeOS dependencies into the project only (.venv and node_modules).
-# Does not change global npm, git or Python configuration.
+# Installs ForgeOS dependencies into the project only (.venv and node_modules), then (if needed)
+# runs the interactive database setup. Does not change global npm, git or Python configuration.
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
@@ -15,6 +15,10 @@ corepack pnpm@12.26.0 install
 if ($LASTEXITCODE -ne 0) { throw 'pnpm install failed' }
 
 if (-not (Test-Path '.env')) {
-    Write-Host 'NOTE: no .env found. Copy .env.example to .env and fill it in locally.'
+    Write-Host '==> Database setup (prompts for a PostgreSQL admin login; nothing is stored except the app role)'
+    .venv\Scripts\python.exe scripts\db_setup.py
+    if ($LASTEXITCODE -ne 0) { throw 'database setup failed' }
 }
-Write-Host 'Setup complete.'
+
+& (Join-Path $PSScriptRoot 'migrate.ps1')
+Write-Host 'Setup complete. Start with ./scripts/dev.ps1'

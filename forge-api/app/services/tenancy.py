@@ -1,0 +1,157 @@
+"""Workspace, membership and project operations with authorization.
+
+Rules:
+* Not a member  -> NotFound (404): the resource is undiscoverable.
+* Member without the required role -> Forbidden (403).
+* viewer: read; editor: + create/update projects; owner: + workspace settings, members, delete projects.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import Conflict, Forbidden, NotFound
+from app.models import ROLE_RANK, Project, User, Workspace, WorkspaceMember
+from app.repositories import identity as identity_repo
+from app.repositories import tenancy as repo
+from app.repositories.tenancy import ProjectAccess, WorkspaceAccess
+from app.services import audit
+
+WORKSPACE_NOT_FOUND = "Workspace not found"
+PROJECT_NOT_FOUND = "Project not found"
+
+
+def _require(role: str, minimum: str) -> None:
+    if ROLE_RANK[role] < ROLE_RANK[minimum]:
+        raise Forbidden(f"This action requires the {minimum} role")
+
+
+async def workspace_access(db: AsyncSession, user: User, workspace_id: uuid.UUID, minimum: str = "viewer") -> WorkspaceAccess:
+    access = await repo.get_workspace_for_user(db, user.id, workspace_id)
+    if access is None:
+        raise NotFound(WORKSPACE_NOT_FOUND)
+    _require(access.role, minimum)
+    return access
+
+
+async def project_access(db: AsyncSession, user: User, project_id: uuid.UUID, minimum: str = "viewer") -> ProjectAccess:
+    access = await repo.get_project_for_user(db, user.id, project_id)
+    if access is None:
+        raise NotFound(PROJECT_NOT_FOUND)
+    _require(access.role, minimum)
+    return access
+
+
+# --- workspaces -------------------------------------------------------------------------------
+
+async def create_workspace(db: AsyncSession, user: User, *, name: str, description: str, ip: str | None) -> Workspace:
+    ws = Workspace(name=name, description=description, owner_id=user.id)
+    db.add(ws)
+    await db.flush()
+    db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="owner"))
+    audit.record(db, "workspace.create", actor_id=user.id, ip=ip, workspace_id=ws.id, target_type="workspace", target_id=ws.id)
+    await db.commit()
+    await db.refresh(ws)
+    return ws
+
+
+async def update_workspace(
+    db: AsyncSession, user: User, workspace_id: uuid.UUID, changes: dict, ip: str | None
+) -> WorkspaceAccess:
+    access = await workspace_access(db, user, workspace_id, "owner")
+    for field, value in changes.items():
+        setattr(access.workspace, field, value)
+    audit.record(db, "workspace.update", actor_id=user.id, ip=ip, workspace_id=workspace_id,
+                 target_type="workspace", target_id=workspace_id, details={"fields": sorted(changes)})
+    await db.commit()
+    await db.refresh(access.workspace)
+    return access
+
+
+# --- members ----------------------------------------------------------------------------------
+
+async def add_member(
+    db: AsyncSession, user: User, workspace_id: uuid.UUID, *, email: str, role: str, ip: str | None
+) -> tuple[User, str]:
+    await workspace_access(db, user, workspace_id, "owner")
+    invitee = await identity_repo.get_user_by_email(db, email)
+    if invitee is None:
+        raise NotFound("No ForgeOS user with that email")
+    if await repo.get_membership(db, workspace_id, invitee.id) is not None:
+        raise Conflict("User is already a member of this workspace")
+    db.add(WorkspaceMember(workspace_id=workspace_id, user_id=invitee.id, role=role))
+    audit.record(db, "workspace.member_add", actor_id=user.id, ip=ip, workspace_id=workspace_id,
+                 target_type="user", target_id=invitee.id, details={"role": role})
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise Conflict("User is already a member of this workspace") from None
+    return invitee, role
+
+
+async def remove_member(db: AsyncSession, user: User, workspace_id: uuid.UUID, member_id: uuid.UUID, ip: str | None) -> None:
+    access = await workspace_access(db, user, workspace_id)
+    is_self = member_id == user.id
+    if not is_self:
+        _require(access.role, "owner")
+    if member_id == access.workspace.owner_id:
+        raise Conflict("The workspace owner cannot be removed")
+    membership = await repo.get_membership(db, workspace_id, member_id)
+    if membership is None:
+        raise NotFound("Member not found")
+    await db.delete(membership)
+    audit.record(db, "workspace.member_remove", actor_id=user.id, ip=ip, workspace_id=workspace_id,
+                 target_type="user", target_id=member_id, details={"self": is_self})
+    await db.commit()
+
+
+# --- projects ---------------------------------------------------------------------------------
+
+async def create_project(
+    db: AsyncSession, user: User, workspace_id: uuid.UUID, *, name: str, description: str, ip: str | None
+) -> ProjectAccess:
+    access = await workspace_access(db, user, workspace_id, "editor")
+    project = Project(workspace_id=workspace_id, name=name, description=description, created_by=user.id)
+    db.add(project)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise Conflict("A project with this name already exists in the workspace") from None
+    audit.record(db, "project.create", actor_id=user.id, ip=ip, workspace_id=workspace_id,
+                 target_type="project", target_id=project.id, details={"name": name})
+    await db.commit()
+    await db.refresh(project)
+    return ProjectAccess(project, access.role)
+
+
+async def update_project(
+    db: AsyncSession, user: User, project_id: uuid.UUID, changes: dict, ip: str | None
+) -> ProjectAccess:
+    access = await project_access(db, user, project_id, "editor")
+    for field, value in changes.items():
+        setattr(access.project, field, value)
+    audit.record(db, "project.update", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
+                 target_type="project", target_id=project_id, details={"fields": sorted(changes)})
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise Conflict("A project with this name already exists in the workspace") from None
+    await db.refresh(access.project)
+    return access
+
+
+async def delete_project(db: AsyncSession, user: User, project_id: uuid.UUID, *, confirm: str, ip: str | None) -> None:
+    access = await project_access(db, user, project_id, "owner")
+    if confirm != access.project.name:
+        raise Conflict("Confirmation does not match the project name")
+    workspace_id, name = access.project.workspace_id, access.project.name
+    await db.delete(access.project)
+    audit.record(db, "project.delete", actor_id=user.id, ip=ip, workspace_id=workspace_id,
+                 target_type="project", target_id=project_id, details={"name": name})
+    await db.commit()

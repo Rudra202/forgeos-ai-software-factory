@@ -1,7 +1,7 @@
 /**
  * Thin typed client for forge-api. All requests go to the same origin (`/api/...`), which
- * Next.js proxies to forge-api; credentials are the httpOnly session cookie (Phase 2).
- * The UI never holds API keys or GitHub tokens.
+ * Next.js proxies to forge-api server-side. Authentication is the httpOnly session cookie;
+ * the UI never holds API keys, tokens or database credentials.
  */
 
 export const API_BASE = '/api/v1';
@@ -10,16 +10,11 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly fieldErrors: Record<string, string> = {},
   ) {
     super(message);
     this.name = 'ApiError';
   }
-}
-
-export interface HealthResponse {
-  status: 'ok';
-  api_version: string;
-  control_version: string;
 }
 
 type FetchLike = typeof fetch;
@@ -27,44 +22,167 @@ type FetchLike = typeof fetch;
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
+  query?: Record<string, string>;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
 }
 
+interface ValidationIssue {
+  loc?: unknown[];
+  msg?: string;
+}
+
+/** Turn FastAPI's 422 payload into a readable message plus per-field messages. */
+export function parseErrorDetail(detail: unknown, fallback: string): { message: string; fields: Record<string, string> } {
+  if (typeof detail === 'string') return { message: detail, fields: {} };
+  if (Array.isArray(detail)) {
+    const fields: Record<string, string> = {};
+    for (const issue of detail as ValidationIssue[]) {
+      const field = issue.loc?.[issue.loc.length - 1];
+      if (typeof field === 'string' && issue.msg && !fields[field]) {
+        fields[field] = issue.msg.replace(/^Value error, /, '');
+      }
+    }
+    const first = Object.entries(fields)[0];
+    return { message: first ? `${first[0]}: ${first[1]}` : fallback, fields };
+  }
+  return { message: fallback, fields: {} };
+}
+
 export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  if (!path.startsWith('/') || path.includes('://')) {
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('://')) {
     throw new ApiError('Invalid API path', 0);
   }
   const doFetch = opts.fetchImpl ?? fetch;
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (method !== 'GET') {
-    // Custom header required by forge-api on state-changing requests (CSRF defence, Phase 2).
+    // Required by forge-api on every state-changing request (CSRF defence).
     headers['X-Forge-Request'] = '1';
   }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const qs = opts.query ? `?${new URLSearchParams(opts.query).toString()}` : '';
 
-  const res = await doFetch(`${API_BASE}${path}`, {
-    method,
-    headers,
-    credentials: 'same-origin',
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    signal: opts.signal,
-  });
+  let res: Response;
+  try {
+    res = await doFetch(`${API_BASE}${path}${qs}`, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: opts.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError('Cannot reach the ForgeOS API', 0);
+  }
 
   if (!res.ok) {
-    let detail = res.statusText || `HTTP ${res.status}`;
+    const fallback = res.statusText || `HTTP ${res.status}`;
+    let parsed = { message: fallback, fields: {} as Record<string, string> };
     try {
-      const data = (await res.json()) as { detail?: unknown };
-      if (typeof data.detail === 'string') detail = data.detail;
+      parsed = parseErrorDetail(((await res.json()) as { detail?: unknown }).detail, fallback);
     } catch {
-      /* non-JSON error body */
+      /* non-JSON error body (e.g. proxy error) */
     }
-    throw new ApiError(detail, res.status);
+    throw new ApiError(parsed.message, res.status, parsed.fields);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
-export function getHealth(opts: Omit<RequestOptions, 'method' | 'body'> = {}): Promise<HealthResponse> {
+// ---- Types mirroring forge-api schemas -------------------------------------------------------
+
+export type Role = 'owner' | 'editor' | 'viewer';
+
+export interface HealthResponse {
+  status: 'ok';
+  api_version: string;
+  control_version: string;
+  database: 'ok' | 'unavailable' | 'not_configured';
+}
+
+export interface User {
+  id: string;
+  email: string;
+  display_name: string;
+  created_at: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  description: string;
+  owner_id: string;
+  role: Role;
+  project_count: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  display_name: string;
+  role: Role;
+}
+
+export interface Project {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  status: 'active' | 'archived';
+  role: Role;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  action: string;
+  actor_id: string | null;
+  target_type: string | null;
+  target_id: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface Agent {
+  key: string;
+  name: string;
+  description: string;
+  capabilities: string[];
+  required_tools: string[];
+  version: string;
+}
+
+export interface WorkflowStep {
+  key: string;
+  title: string;
+  agent_key: string;
+  requires_approval: boolean;
+  on_error: string;
+}
+
+export interface Workflow {
+  key: string;
+  name: string;
+  description: string;
+  version: string;
+  steps: WorkflowStep[];
+}
+
+export interface Platform {
+  llm_provider: string;
+  llm_simulated: boolean;
+  decision_engine: string;
+  decision_simulated: boolean;
+  execution_mode: string;
+  executes_code: boolean;
+  execution_note: string;
+}
+
+export function getHealth(opts: Pick<RequestOptions, 'signal' | 'fetchImpl'> = {}): Promise<HealthResponse> {
   return apiRequest<HealthResponse>('/health', opts);
 }

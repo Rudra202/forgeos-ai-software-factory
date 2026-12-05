@@ -1,15 +1,22 @@
-import { ApiStatus } from '@/components/ApiStatus';
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { useEffect } from 'react';
+
+import { LoadingState } from '@/components/ui';
+import { useAuth } from '@/features/auth/AuthProvider';
 
 export default function HomePage() {
+  const { status } = useAuth();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (status !== 'loading') router.replace(status === 'authenticated' ? '/dashboard' : '/login');
+  }, [status, router]);
+
   return (
-    <main className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-16">
-      <header>
-        <h1 className="text-3xl font-semibold tracking-tight">ForgeOS</h1>
-        <p className="mt-2 text-zinc-600 dark:text-zinc-400">
-          Modular AI software factory. Foundation build: sign-in, workspaces and projects arrive in Phase 2.
-        </p>
-      </header>
-      <ApiStatus />
+    <main className="mx-auto max-w-md px-6 py-24">
+      <LoadingState label="Opening ForgeOS…" />
     </main>
   );
 }

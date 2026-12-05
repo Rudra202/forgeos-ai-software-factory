@@ -30,4 +30,5 @@ forge-control = { workspace = true }
 [tool.pytest.ini_options]
 # importlib mode lets both modules keep a plain `tests/` folder without name clashes.
 addopts = "--import-mode=importlib -ra"
+pythonpath = ["forge-api/tests"]
 testpaths = ["forge-control/tests", "forge-api/tests", "scripts/tests"]
