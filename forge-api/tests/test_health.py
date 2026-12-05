@@ -41,5 +41,5 @@ def test_secrets_masked_in_settings_repr() -> None:
 def test_settings_defaults_are_safe() -> None:
     s = Settings(_env_file=None)
     assert s.execution_mode == "disabled"
-    assert s.llm_provider == "mock" and s.decision_engine == "mock"
+    assert s.llm_provider == "mock" and s.decision_engine == "rules"
     assert s.cookie_secure is False and Settings(_env_file=None, env="production").cookie_secure is True

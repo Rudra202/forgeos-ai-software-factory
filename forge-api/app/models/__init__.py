@@ -3,6 +3,21 @@
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.identity import User, UserSession
+from app.models.runs import TERMINAL_RUN_STATUSES, Approval, RunEvent, StepRun, WorkflowRun
 from app.models.tenancy import ROLE_RANK, Project, Workspace, WorkspaceMember
 
-__all__ = ["ROLE_RANK", "AuditLog", "Base", "Project", "User", "UserSession", "Workspace", "WorkspaceMember"]
+__all__ = [
+    "ROLE_RANK",
+    "TERMINAL_RUN_STATUSES",
+    "Approval",
+    "AuditLog",
+    "Base",
+    "Project",
+    "RunEvent",
+    "StepRun",
+    "User",
+    "UserSession",
+    "WorkflowRun",
+    "Workspace",
+    "WorkspaceMember",
+]

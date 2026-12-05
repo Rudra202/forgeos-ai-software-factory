@@ -27,7 +27,8 @@ if sys.platform == "win32":
 
 from api_helpers import CSRF, register
 
-TABLES = "audit_logs, projects, workspace_members, workspaces, user_sessions, users"
+TABLES = ("approvals, run_events, step_runs, workflow_runs, audit_logs, projects, workspace_members, workspaces, "
+          "user_sessions, users")
 
 
 def _test_db_url() -> str:

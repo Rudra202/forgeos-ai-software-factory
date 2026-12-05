@@ -3,11 +3,16 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 
-import { Badge, Breadcrumbs, Card, ErrorState, LoadingState, RoleBadge, formatDate } from '@/components/ui';
+import { Badge, Breadcrumbs, Button, Card, ErrorState, LoadingState, RoleBadge, formatDate } from '@/components/ui';
+import { useCatalog } from '@/features/catalog/components';
 import { projectsApi } from '@/features/projects/api';
 import { DeleteProjectPanel, ProjectSettingsForm, StatusBadge } from '@/features/projects/components';
+import { runsApi } from '@/features/runs/api';
+import { RunList, StartRunForm } from '@/features/runs/components';
 import { workspacesApi } from '@/features/workspaces/api';
 import { useApiData } from '@/hooks/useApiData';
+import { useInterval } from '@/hooks/useInterval';
+import { isActive } from '@/lib/runs';
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -17,6 +22,10 @@ export default function ProjectPage() {
     const ws = await workspacesApi.get(p.workspace_id, signal);
     return { project: p, workspace: ws };
   }, [id]);
+  const runs = useApiData((signal) => runsApi.list(id, signal), [id]);
+  const catalog = useCatalog();
+  // Keep the history fresh while any run is still executing.
+  useInterval(runs.reload, 3000, runs.status === 'ready' && runs.data.some((r) => isActive(r.status)));
 
   if (project.status === 'loading') return <LoadingState />;
   if (project.status === 'error') {
@@ -54,14 +63,19 @@ export default function ProjectPage() {
               patch application arrive in a later phase.
             </p>
           </Card>
-          <Card title="Workflow runs" actions={<Badge>Coming next</Badge>}>
-            <p className="text-sm text-zinc-500">
-              Workflows are registered and visible on the{' '}
-              <Link href="/agents" className="text-indigo-600 hover:underline">
-                Agents & workflows
-              </Link>{' '}
-              page. Running them against this project is the next phase. No run has been executed.
-            </p>
+          {canEdit && p.status === 'active' && (
+            <Card title="Start a workflow" actions={<Link href="/agents" className="text-xs text-indigo-600 hover:underline">View workflows</Link>}>
+              {catalog.status === 'loading' && <LoadingState />}
+              {catalog.status === 'error' && <ErrorState message={catalog.error.message} onRetry={catalog.reload} />}
+              {catalog.status === 'ready' && (
+                <StartRunForm projectId={p.id} workflows={catalog.data.workflows} onStarted={(r) => router.push(`/runs/${r.id}`)} />
+              )}
+            </Card>
+          )}
+          <Card title="Run history" actions={<Button variant="ghost" onClick={runs.reload}>Refresh</Button>}>
+            {runs.status === 'loading' && <LoadingState />}
+            {runs.status === 'error' && <ErrorState message={runs.error.message} onRetry={runs.reload} />}
+            {runs.status === 'ready' && <RunList runs={runs.data} />}
           </Card>
           {canEdit && <ProjectSettingsForm project={p} onSaved={project.reload} />}
         </div>

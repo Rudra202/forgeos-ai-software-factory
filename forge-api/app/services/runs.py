@@ -1,0 +1,131 @@
+"""Workflow run operations with authorization and audit.
+
+* Reading a run or its logs: any member of the project's workspace (others get 404).
+* Starting, approving, rejecting, cancelling: editor or owner.
+* Approvals are recorded against a real user; nothing in forge-control can approve.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import Conflict, Forbidden, NotFound
+from app.models import ROLE_RANK, TERMINAL_RUN_STATUSES, Approval, Project, RunEvent, StepRun, User, WorkflowRun
+from app.repositories import runs as repo
+from app.repositories.runs import RunAccess
+from app.services import audit
+from app.services.run_dispatcher import RunDispatcher
+from app.services.tenancy import project_access
+
+RUN_NOT_FOUND = "Run not found"
+
+
+async def run_access(db: AsyncSession, user: User, run_id: uuid.UUID, minimum: str = "viewer",
+                     *, lock: bool = False) -> RunAccess:
+    access = await repo.get_run_for_user(db, user.id, run_id, lock=lock)
+    if access is None:
+        raise NotFound(RUN_NOT_FOUND)
+    if ROLE_RANK[access.role] < ROLE_RANK[minimum]:
+        raise Forbidden(f"This action requires the {minimum} role")
+    return access
+
+
+async def start_run(
+    db: AsyncSession, user: User, project_id: uuid.UUID, *, workflow_key: str, task: str,
+    dispatcher: RunDispatcher, provider_name: str, provider_simulated: bool, ip: str | None,
+) -> WorkflowRun:
+    access = await project_access(db, user, project_id, "editor")
+    if access.project.status != "active":
+        raise Conflict("Archived projects cannot start workflow runs")
+    if workflow_key not in dispatcher.registries.workflows:
+        raise NotFound(f"Unknown workflow '{workflow_key}'")
+    definition = dispatcher.registries.workflows.get(workflow_key)
+
+    run = WorkflowRun(
+        project_id=project_id, workflow_key=definition.key, workflow_version=definition.version, task=task,
+        status="queued", provider=provider_name, provider_simulated=provider_simulated, created_by=user.id,
+    )
+    db.add(run)
+    await db.flush()
+    for position, step in enumerate(definition.steps):
+        db.add(StepRun(run_id=run.id, position=position, step_key=step.key, agent_key=step.agent_key,
+                       title=step.title, requires_approval=step.requires_approval))
+    db.add(RunEvent(run_id=run.id, level="info", message=f"Run queued by {user.display_name}"))
+    audit.record(db, "run.start", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
+                 target_type="run", target_id=run.id,
+                 details={"project_id": str(project_id), "workflow": workflow_key, "provider": provider_name})
+    await db.commit()
+    await db.refresh(run)
+    dispatcher.submit(run.id)
+    return run
+
+
+async def decide(
+    db: AsyncSession, user: User, run_id: uuid.UUID, *, step_key: str, approve: bool, comment: str,
+    dispatcher: RunDispatcher, ip: str | None,
+) -> WorkflowRun:
+    access = await run_access(db, user, run_id, "editor", lock=True)
+    run = access.run
+    workspace_id = await _workspace_of(db, run)
+    if run.status != "waiting_for_approval":
+        raise Conflict(f"Run is not waiting for approval (status: {run.status})")
+    steps = await repo.list_steps(db, run.id)
+    step = next((s for s in steps if s.step_key == step_key), None)
+    if step is None or step.status != "awaiting_approval":
+        raise Conflict("That step is not awaiting approval")
+
+    decision = "approved" if approve else "rejected"
+    db.add(Approval(run_id=run.id, step_run_id=step.id, user_id=user.id, decision=decision, comment=comment))
+    step.status = decision
+    if approve:
+        if run.current_step_index >= len(steps):
+            run.status, run.finished_at = "completed", func.now()
+        else:
+            run.status = "queued"
+    else:
+        run.status, run.finished_at = "rejected", func.now()
+        run.error = f"Rejected by {user.display_name}" + (f": {comment}" if comment else "")
+        await db.execute(update(StepRun).where(StepRun.run_id == run.id, StepRun.status == "pending")
+                         .values(status="cancelled"))
+    db.add(RunEvent(run_id=run.id, step_key=step_key, level="info" if approve else "warning",
+                    message=f"{decision.title()} by {user.display_name}" + (f": {comment}" if comment else "")))
+    audit.record(db, f"run.{'approve' if approve else 'reject'}", actor_id=user.id, ip=ip, workspace_id=workspace_id,
+                 target_type="run", target_id=run.id, details={"step": step_key, "comment": comment[:200]})
+    await db.commit()
+    await db.refresh(run)
+    if run.status == "queued":
+        dispatcher.submit(run.id)
+    return run
+
+
+async def cancel(db: AsyncSession, user: User, run_id: uuid.UUID, *, ip: str | None) -> WorkflowRun:
+    access = await run_access(db, user, run_id, "editor", lock=True)
+    run = access.run
+    workspace_id = await _workspace_of(db, run)
+    if run.status in TERMINAL_RUN_STATUSES:
+        raise Conflict(f"Run already finished (status: {run.status})")
+    if run.status == "running":
+        # The worker stops before the next step; the current agent call is allowed to finish.
+        run.cancel_requested = True
+        mode, message = "requested", f"Cancellation requested by {user.display_name}"
+    else:
+        run.status, run.cancel_requested, run.finished_at = "cancelled", True, func.now()
+        await db.execute(update(StepRun).where(StepRun.run_id == run.id,
+                                               StepRun.status.in_(("pending", "awaiting_approval")))
+                         .values(status="cancelled"))
+        mode, message = "immediate", f"Cancelled by {user.display_name}"
+    db.add(RunEvent(run_id=run.id, level="warning", message=message))
+    audit.record(db, "run.cancel", actor_id=user.id, ip=ip, workspace_id=workspace_id, target_type="run",
+                 target_id=run.id, details={"mode": mode})
+    await db.commit()
+    await db.refresh(run)
+    return run
+
+
+async def _workspace_of(db: AsyncSession, run: WorkflowRun) -> uuid.UUID:
+    project = await db.get(Project, run.project_id)
+    assert project is not None
+    return project.workspace_id

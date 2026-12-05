@@ -28,13 +28,15 @@ function PlatformDetails({ p }: { p: Platform }) {
           {p.llm_simulated ? <Badge tone="amber">Simulated — no real AI</Badge> : <Badge tone="green">Live</Badge>}
         </dd>
       </div>
+      {p.llm_fallback_reason && <p className="text-xs text-amber-700 dark:text-amber-300">Mock in use: {p.llm_fallback_reason}</p>}
       <div className="flex items-center justify-between gap-2">
         <dt className="text-zinc-500">Decision engine</dt>
         <dd className="flex items-center gap-2">
           <code>{p.decision_engine}</code>
-          {p.decision_simulated ? <Badge tone="amber">Deterministic mock</Badge> : <Badge tone="green">Live</Badge>}
+          {p.decision_simulated ? <Badge tone="amber">Mock</Badge> : <Badge tone="green">Deterministic rules</Badge>}
         </dd>
       </div>
+      {p.decision_fallback_reason && <p className="text-xs text-zinc-500">{p.decision_fallback_reason}</p>}
       <div className="flex items-center justify-between gap-2">
         <dt className="text-zinc-500">Code execution</dt>
         <dd className="flex items-center gap-2">
@@ -84,6 +86,7 @@ export function WorkflowListView({ workflows, agents }: { workflows: Workflow[];
                 <span className="font-medium">{s.title}</span>
                 <span className="text-zinc-500">→ {agentName(s.agent_key)}</span>
                 {s.requires_approval && <Badge tone="amber">Human approval</Badge>}
+                {s.max_retries > 0 && <Badge>retries ×{s.max_retries}</Badge>}
               </li>
             ))}
           </ol>

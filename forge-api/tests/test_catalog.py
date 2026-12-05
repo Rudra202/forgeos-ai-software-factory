@@ -19,6 +19,25 @@ def test_workflow_registry_listing(user_a) -> None:
 
 def test_platform_reports_simulated_components_honestly(user_a) -> None:
     info = user_a.get(f"{API}/platform").json()
+    assert info["llm_provider"] == "mock" and info["llm_simulated"] is True and info["llm_fallback_reason"] is None
+    assert info["decision_engine"] == "rules" and info["decision_simulated"] is False
+    assert info["execution_mode"] == "disabled" and info["executes_code"] is False
+
+
+def test_platform_reports_provider_fallback(test_db_url, clean_db) -> None:
+    from fastapi.testclient import TestClient
+
+    from api_helpers import register
+    from app.core.config import Settings
+    from app.main import create_app
+
+    settings = Settings(_env_file=None, env="test", database_url=test_db_url, llm_provider="anthropic",
+                        decision_engine="jev", execution_mode="docker")
+    with TestClient(create_app(settings), headers={"X-Forge-Request": "1"}) as c:
+        register(c, "fallback@example.com")
+        info = c.get(f"{API}/platform").json()
     assert info["llm_provider"] == "mock" and info["llm_simulated"] is True
-    assert info["decision_simulated"] is True
+    assert "FORGE_LLM_API_KEY" in info["llm_fallback_reason"]
+    assert info["decision_engine"] == "rules" and "JEV" in info["decision_fallback_reason"]
+    # Docker requested, but it is unvalidated: nothing executes.
     assert info["execution_mode"] == "disabled" and info["executes_code"] is False

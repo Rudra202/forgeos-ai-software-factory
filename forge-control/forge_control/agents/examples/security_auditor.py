@@ -21,3 +21,4 @@ class SecurityAuditorAgent(PromptedAgent):
         "authorization, secret exposure, unsafe deserialization and unsafe command execution. "
         "Report findings with severity and a fix for each."
     )
+    output_schema = {"risk_summary": "string", "findings": "string_list", "fixes": "string_list"}

@@ -6,28 +6,68 @@ Run locally (see scripts/dev.ps1):
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from forge_control.decisions import build_decision_engine
+from forge_control.execution import DisabledRunner
+from forge_control.providers import build_provider
 from forge_control.registry.bootstrap import build_default_registries
+from forge_control.workflows import WorkflowEngine
+from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 
 from app import __version__
-from app.api.routes import auth, catalog, health, projects, workspaces
+from app.api.routes import auth, catalog, health, projects, runs, workspaces
 from app.core.config import Settings, get_settings
 from app.core.db import build_engine, build_sessionmaker
 from app.core.errors import DomainError, TooManyRequests
 from app.security.csrf import CSRFMiddleware
 from app.security.rate_limit import LoginRateLimiter
+from app.services.run_dispatcher import RunDispatcher
 
 API_PREFIX = "/api/v1"
+log = logging.getLogger("forgeos")
+
+
+def _secret(value) -> str | None:
+    return value.get_secret_value() if value is not None else None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     is_prod = settings.env == "production"
+
+    # forge-control wiring (built once; registries are validated at construction).
+    registries = build_default_registries()
+    provider_selection = build_provider(settings.llm_provider, api_key=_secret(settings.llm_api_key),
+                                        model=settings.llm_model)
+    decision_selection = build_decision_engine(
+        settings.decision_engine, jev_base_url=settings.jev_base_url, jev_api_key=_secret(settings.jev_api_key),
+        timeout_s=settings.decision_timeout_seconds,
+    )
+    for sel in (provider_selection, decision_selection):
+        if sel.fallback_reason:
+            log.warning("Using %s instead of %s: %s", sel.active, sel.requested, sel.fallback_reason)
+
+    dispatcher: RunDispatcher | None = None
+    sync_engine = None
+    if settings.database_url is not None:
+        # Run workers are synchronous threads, so they use a separate sync engine (same database/role).
+        sync_engine = create_engine(settings.database_url.get_secret_value(), pool_pre_ping=True,
+                                    pool_size=settings.run_workers + 1, max_overflow=2)
+        dispatcher = RunDispatcher(
+            maker=sessionmaker(sync_engine, expire_on_commit=False), registries=registries,
+            engine=WorkflowEngine(registries.agents), provider=provider_selection.provider,
+            decisions=decision_selection.engine,
+            # Docker is unvalidated and StaticRunner is not built yet: nothing ever executes code.
+            runner=DisabledRunner(), workers=settings.run_workers,
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -35,10 +75,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.database_url is not None:
             engine = build_engine(settings.database_url.get_secret_value())
             app.state.sessionmaker = build_sessionmaker(engine)
+        app.state.active_lifespans += 1
+        if dispatcher is not None and app.state.active_lifespans == 1:
+            await asyncio.to_thread(dispatcher.start)  # includes interrupted-run recovery
         try:
             yield
         finally:
-            app.state.sessionmaker = None
+            app.state.active_lifespans -= 1
+            if app.state.active_lifespans == 0:
+                if dispatcher is not None:
+                    await asyncio.to_thread(dispatcher.stop)
+                app.state.sessionmaker = None
             if engine is not None:
                 await engine.dispose()
 
@@ -52,9 +99,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.sessionmaker = None
+    app.state.active_lifespans = 0
     app.state.login_limiter = LoginRateLimiter(settings.login_max_failures, settings.login_window_seconds)
-    # Built once; validates that every workflow references registered agents.
-    app.state.registries = build_default_registries()
+    app.state.registries = registries
+    app.state.provider_selection = provider_selection
+    app.state.decision_selection = decision_selection
+    app.state.dispatcher = dispatcher
+    app.state.sync_engine = sync_engine
 
     app.add_middleware(CSRFMiddleware, allowed_origins=settings.allowed_origins)
 
@@ -67,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _integrity_error(_: Request, exc: IntegrityError) -> JSONResponse:
         return JSONResponse({"detail": "Conflicting data"}, status_code=409)
 
-    for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router):
+    for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router, runs.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
 

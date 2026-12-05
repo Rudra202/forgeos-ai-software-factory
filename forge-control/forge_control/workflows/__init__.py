@@ -1,5 +1,14 @@
-"""Workflow definitions and registry. The execution engine arrives in Phase 3."""
+"""Workflow definitions, registry and execution engine."""
 
 from forge_control.workflows.definition import StepDef, WorkflowDefinition, WorkflowRegistry
+from forge_control.workflows.engine import EngineOutcome, RunHooks, WorkflowEngine, validate_step_result
 
-__all__ = ["StepDef", "WorkflowDefinition", "WorkflowRegistry"]
+__all__ = [
+    "EngineOutcome",
+    "RunHooks",
+    "StepDef",
+    "WorkflowDefinition",
+    "WorkflowEngine",
+    "WorkflowRegistry",
+    "validate_step_result",
+]

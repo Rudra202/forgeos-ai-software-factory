@@ -1,0 +1,159 @@
+'use client';
+
+import { useParams, useRouter } from 'next/navigation';
+import { useState } from 'react';
+
+import { Badge, Breadcrumbs, Button, Card, ErrorState, LoadingState, formatDate } from '@/components/ui';
+import { useCatalog } from '@/features/catalog/components';
+import { projectsApi } from '@/features/projects/api';
+import { runsApi } from '@/features/runs/api';
+import { ApprovalHistory, ApprovalPanel, EventLog, RunStatusBadge, RunTimeline, SimulatedBadge } from '@/features/runs/components';
+import { useApiData, useMutation } from '@/hooks/useApiData';
+import { useInterval } from '@/hooks/useInterval';
+import { formatDuration, isActive, isTerminal } from '@/lib/runs';
+
+const POLL_MS = 1500;
+
+export default function RunPage() {
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const run = useApiData(async (signal) => {
+    const r = await runsApi.get(id, signal);
+    const project = await projectsApi.get(r.project_id, signal);
+    return { run: r, project };
+  }, [id]);
+  const events = useApiData((signal) => runsApi.events(id, signal), [id]);
+  const catalog = useCatalog();
+  const [actionError, setActionError] = useState<string>();
+  const { pending, run: mutate } = useMutation();
+
+  const status = run.status === 'ready' ? run.data.run.status : undefined;
+  const polling = status !== undefined && (isActive(status) || (run.status === 'ready' && run.data.run.cancel_requested && !isTerminal(status)));
+  useInterval(
+    () => {
+      run.reload();
+      events.reload();
+    },
+    POLL_MS,
+    polling,
+  );
+
+  if (run.status === 'loading') return <LoadingState />;
+  if (run.status === 'error') {
+    return (
+      <div className="flex flex-col gap-4">
+        <Breadcrumbs items={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Run' }]} />
+        <ErrorState message={run.error.status === 404 ? 'Run not found.' : run.error.message} onRetry={run.error.status === 404 ? undefined : run.reload} />
+      </div>
+    );
+  }
+
+  const { run: r, project } = run.data;
+  const canAct = r.role === 'owner' || r.role === 'editor';
+  const agentNames = Object.fromEntries((catalog.data?.agents ?? []).map((a) => [a.key, a.name]));
+  const workflowName = catalog.data?.workflows.find((w) => w.key === r.workflow_key)?.name ?? r.workflow_key;
+  const refresh = () => {
+    run.reload();
+    events.reload();
+  };
+
+  async function cancel() {
+    if (!window.confirm('Cancel this run? A step already in progress will finish, then the run stops.')) return;
+    const result = await mutate(() => runsApi.cancel(r.id));
+    if (result.ok) refresh();
+    else setActionError(result.error.message);
+  }
+
+  async function runAgain() {
+    const result = await mutate(() => runsApi.start(r.project_id, { workflow_key: r.workflow_key, task: r.task }));
+    if (result.ok) router.push(`/runs/${result.data.id}`);
+    else setActionError(result.error.message);
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <Breadcrumbs
+          items={[
+            { label: 'Dashboard', href: '/dashboard' },
+            { label: project.name, href: `/projects/${project.id}` },
+            { label: `Run ${r.id.slice(0, 8)}` },
+          ]}
+        />
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">{workflowName}</h1>
+          <RunStatusBadge status={r.status} />
+          <SimulatedBadge simulated={r.provider_simulated} />
+          {polling && <span className="text-xs text-zinc-500">Live · refreshing</span>}
+        </div>
+        <p className="mt-2 max-w-3xl whitespace-pre-wrap text-sm">{r.task}</p>
+        <p className="mt-2 text-xs text-zinc-500">
+          Started {formatDate(r.created_at)} · Duration {formatDuration(r.started_at, r.finished_at)} · Provider <code>{r.provider}</code>
+        </p>
+      </div>
+
+      {r.error && <ErrorState message={r.error} />}
+      {actionError && <ErrorState message={actionError} />}
+      {r.cancel_requested && !isTerminal(r.status) && (
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          Cancellation requested — the run stops after the current step.
+        </p>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="flex flex-col gap-6 lg:col-span-2">
+          <ApprovalPanel run={r} onDecided={refresh} />
+          <Card title="Execution timeline">
+            <RunTimeline run={r} agentNames={agentNames} />
+          </Card>
+          <EventLog
+            events={events.data}
+            loading={events.status === 'loading'}
+            error={events.status === 'error' ? events.error.message : undefined}
+            onRetry={events.reload}
+          />
+        </div>
+        <div className="flex flex-col gap-6">
+          {canAct && (
+            <Card title="Actions">
+              <div className="flex flex-col gap-2">
+                {!isTerminal(r.status) && !r.cancel_requested && (
+                  <Button variant="secondary" pending={pending} onClick={cancel}>
+                    Cancel run
+                  </Button>
+                )}
+                {isTerminal(r.status) && (
+                  <Button pending={pending} onClick={runAgain}>
+                    Run again
+                  </Button>
+                )}
+                <p className="text-xs text-zinc-500">“Run again” starts a new run with the same workflow and task.</p>
+              </div>
+            </Card>
+          )}
+          {r.decision && (
+            <Card title="Task classification">
+              <dl className="grid grid-cols-2 gap-2 text-sm">
+                <dt className="text-zinc-500">Type</dt>
+                <dd>{r.decision.task_type}</dd>
+                <dt className="text-zinc-500">Complexity</dt>
+                <dd>{r.decision.complexity}</dd>
+                <dt className="text-zinc-500">Risk</dt>
+                <dd>
+                  <Badge tone={r.decision.risk === 'high' ? 'red' : r.decision.risk === 'medium' ? 'amber' : 'green'}>{r.decision.risk}</Badge>
+                </dd>
+                <dt className="text-zinc-500">Engine</dt>
+                <dd>
+                  <code>{r.decision.source}</code>
+                </dd>
+              </dl>
+              <p className="mt-3 text-xs text-zinc-500">{r.decision.rationale}</p>
+              <p className="mt-2 text-xs text-zinc-500">Advisory only — it never skips approval or security checks.</p>
+            </Card>
+          )}
+          <ApprovalHistory run={r} />
+        </div>
+      </div>
+    </div>
+  );
+}

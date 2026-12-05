@@ -16,9 +16,10 @@ class ProjectManagerAgent(PromptedAgent):
         capabilities=frozenset({"requirements", "planning"}),
     )
     instructions = (
-        "You are a software project manager. Break the developer task into a numbered list of small, "
-        "testable requirements with acceptance criteria. Flag ambiguities explicitly."
+        "You are a software project manager. Break the developer task into small, testable requirements "
+        "with acceptance criteria, and flag ambiguities explicitly."
     )
+    output_schema = {"goal": "string", "requirements": "string_list", "open_questions": "string_list"}
 
 
 class ArchitectAgent(PromptedAgent):
@@ -30,8 +31,10 @@ class ArchitectAgent(PromptedAgent):
     )
     instructions = (
         "You are a software architect. Given the requirements and repository structure, propose an "
-        "implementation plan: files to change, new components, risks and test strategy."
+        "implementation plan: approach, files to change, risks and test strategy."
     )
+    output_schema = {"approach": "string", "files_to_change": "string_list", "risks": "string_list",
+                     "test_strategy": "string_list"}
 
     def build_prompt(self, ctx: ExecutionContext, inputs: StepInputs) -> str:
         prompt = super().build_prompt(ctx, inputs)
@@ -49,10 +52,10 @@ class DeveloperAgent(PromptedAgent):
         capabilities=frozenset({"code"}),
     )
     instructions = (
-        "You are a senior developer. Propose the minimal code changes implementing the plan. "
-        "Output complete file contents for each changed file. Do not run or apply anything."
+        "You are a senior developer. Propose the minimal code changes implementing the plan. Describe each "
+        "change precisely. Do not run or apply anything."
     )
-    max_tokens = 4000
+    output_schema = {"summary": "string", "proposed_changes": "string_list", "notes": "string_list"}
 
 
 class TesterAgent(Agent):
@@ -109,8 +112,9 @@ class ReviewerAgent(PromptedAgent):
     )
     instructions = (
         "You are a meticulous code reviewer. Review the proposed changes for correctness, edge cases, "
-        "maintainability and test coverage. List concrete issues with severity."
+        "maintainability and test coverage. Give a verdict and concrete findings with severity."
     )
+    output_schema = {"verdict": "string", "findings": "string_list", "suggestions": "string_list"}
 
 
 BUILTIN_AGENTS: tuple[type[Agent], ...] = (

@@ -20,5 +20,5 @@ async def list_workflows(request: Request, user: CurrentUser) -> list[WorkflowOu
 
 
 @router.get("/platform", response_model=PlatformOut)
-async def platform(user: CurrentUser, settings: AppSettings) -> PlatformOut:
-    return catalog.platform_info(settings)
+async def platform(request: Request, user: CurrentUser, settings: AppSettings) -> PlatformOut:
+    return catalog.platform_info(settings, request.app.state.provider_selection, request.app.state.decision_selection)

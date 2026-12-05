@@ -29,12 +29,16 @@ class StepDef:
     #: Permission labels granted to tools used in this step (least privilege).
     granted_permissions: frozenset[str] = field(default_factory=frozenset)
     params: Mapping[str, Any] = field(default_factory=dict)
+    #: Extra attempts after a failed attempt (0 = no retry).
+    max_retries: int = 0
 
     def __post_init__(self) -> None:
         validate_key(self.key)
         validate_key(self.agent_key)
         if self.on_error not in ("fail", "continue"):
             raise ValueError(f"on_error must be 'fail' or 'continue', got {self.on_error!r}")
+        if not 0 <= self.max_retries <= 3:
+            raise ValueError("max_retries must be between 0 and 3")
         # Freeze params so a shared definition can't be mutated by one run.
         object.__setattr__(self, "params", MappingProxyType(dict(self.params)))
 

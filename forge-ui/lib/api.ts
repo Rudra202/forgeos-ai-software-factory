@@ -163,6 +163,90 @@ export interface WorkflowStep {
   agent_key: string;
   requires_approval: boolean;
   on_error: string;
+  max_retries: number;
+}
+
+export type RunStatus = 'queued' | 'running' | 'waiting_for_approval' | 'completed' | 'failed' | 'cancelled' | 'rejected';
+export type StepStatus =
+  | 'pending'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'interrupted';
+
+export interface RunSummary {
+  id: string;
+  project_id: string;
+  workflow_key: string;
+  task: string;
+  status: RunStatus;
+  provider: string;
+  provider_simulated: boolean;
+  error: string | null;
+  created_by: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface RunStep {
+  id: string;
+  position: number;
+  step_key: string;
+  agent_key: string;
+  title: string;
+  requires_approval: boolean;
+  status: StepStatus;
+  attempts: number;
+  summary: string | null;
+  output: Record<string, unknown> | null;
+  error: string | null;
+  simulated: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ApprovalRecord {
+  step_key: string;
+  decision: 'approved' | 'rejected';
+  comment: string;
+  user_id: string;
+  user_display_name: string;
+  created_at: string;
+}
+
+export interface RunDecision {
+  task_type: string;
+  complexity: string;
+  risk: string;
+  suggested_agents: string[];
+  rationale: string;
+  source: string;
+  confidence: number;
+  simulated: boolean;
+}
+
+export interface RunDetail extends RunSummary {
+  workflow_version: string;
+  current_step_index: number;
+  decision: RunDecision | null;
+  cancel_requested: boolean;
+  role: Role;
+  steps: RunStep[];
+  approvals: ApprovalRecord[];
+}
+
+export interface RunEvent {
+  id: number;
+  step_key: string | null;
+  level: 'debug' | 'info' | 'warning' | 'error';
+  message: string;
+  created_at: string;
 }
 
 export interface Workflow {
@@ -176,8 +260,10 @@ export interface Workflow {
 export interface Platform {
   llm_provider: string;
   llm_simulated: boolean;
+  llm_fallback_reason: string | null;
   decision_engine: string;
   decision_simulated: boolean;
+  decision_fallback_reason: string | null;
   execution_mode: string;
   executes_code: boolean;
   execution_note: string;

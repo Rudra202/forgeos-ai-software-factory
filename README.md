@@ -1,10 +1,14 @@
 # ForgeOS
 
 A modular, multi-user AI software factory (POC). Developers register, get a personal workspace,
-create projects, invite teammates, and browse the registered agents and workflows. Workflow runs,
-GitHub integration and approvals arrive in the next phases.
+create projects, invite teammates, and run multi-agent workflows with human approval checkpoints.
+GitHub integration arrives in a later phase.
 
-> **Status: Phase 2 — working multi-user product.** Real auth (Argon2id, server-side sessions,
+> **Status: Phase 3 — persistent workflow execution.** Database-backed workflow runs and step runs
+> (queued → running → waiting_for_approval → completed / failed / rejected / cancelled / interrupted),
+> ordered agent execution with structured output propagation, tool-permission enforcement, retries,
+> human approval/rejection by project editors, cancellation, audit, and restart recovery.
+> Built on Phase 2: Real auth (Argon2id, server-side sessions,
 > CSRF/Origin checks, rate limiting), PostgreSQL with Alembic migrations, workspace/project/member
 > management with tenant isolation, audit logging, a functional dashboard, and the forge-control
 > agent/workflow registries exposed through the API. AI provider and decision engine are **mocks**
@@ -61,8 +65,9 @@ Open http://localhost:3000, register, and you land on your dashboard.
 |---|---|
 | Auth, sessions, workspaces, projects, members, audit | **Real**, persisted in PostgreSQL |
 | Agent & workflow registries | **Real** registrations from forge-control |
-| AI provider | **Mock** (`[MOCK]` output, `simulated=true`); no real model is called |
-| Decision engine | **Mock** deterministic rules; JEV not connected |
+| Workflow runs, steps, events, approvals | **Real**, persisted; executed by an in-process worker |
+| AI provider | **Mock** by default (`[MOCK]` output, `simulated=true`). Set `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY` for the real adapter; without a key it falls back to the labelled mock |
+| Decision engine | **Rules** (deterministic) by default; `mock` available; `jev` wraps the adapter with timeout + rule fallback (JEV API not yet documented, so rules answer) |
 | Code execution | **Disabled**; nothing is executed |
 | GitHub | **Not connected** |
 

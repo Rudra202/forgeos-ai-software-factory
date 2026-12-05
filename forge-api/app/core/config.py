@@ -37,11 +37,15 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None
 
-    decision_engine: str = "mock"
+    #: rules (default, deterministic) | mock | jev (adapter + rule fallback)
+    decision_engine: str = "rules"
+    decision_timeout_seconds: float = 5.0
     jev_base_url: str | None = None
     jev_api_key: SecretStr | None = None
 
     execution_mode: Literal["disabled", "static", "docker"] = "disabled"
+    #: Background threads executing workflow runs in this API process.
+    run_workers: int = 2
 
     @property
     def cookie_secure(self) -> bool:

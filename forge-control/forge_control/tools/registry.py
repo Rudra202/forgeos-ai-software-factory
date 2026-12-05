@@ -35,3 +35,14 @@ class ToolRegistry(Registry[Tool]):
                 raise ToolPermissionError(f"Tool {key!r} needs permissions not granted: {missing}")
             resolved[key] = tool
         return resolved
+
+    def scoped(self, keys: Iterable[str], *, granted: Iterable[str]) -> ToolRegistry:
+        """A new registry holding only ``keys``, each checked against ``granted`` permissions.
+
+        The workflow engine hands each agent such a registry, so an agent can never reach a tool it
+        did not declare or whose permissions its workflow step did not grant.
+        """
+        scoped = ToolRegistry()
+        for tool in self.resolve(keys, granted=granted).values():
+            scoped.add(tool)
+        return scoped

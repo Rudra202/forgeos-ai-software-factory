@@ -18,6 +18,7 @@ class WorkflowStepOut(BaseModel):
     agent_key: str
     requires_approval: bool
     on_error: str
+    max_retries: int
 
 
 class WorkflowOut(BaseModel):
@@ -33,8 +34,10 @@ class PlatformOut(BaseModel):
 
     llm_provider: str
     llm_simulated: bool
+    llm_fallback_reason: str | None
     decision_engine: str
     decision_simulated: bool
+    decision_fallback_reason: str | None
     execution_mode: str
     executes_code: bool
     execution_note: str

@@ -7,6 +7,10 @@ requires-python = ">=3.12,<3.13"
 # databases or vendor SDKs. Provider adapters that need SDKs declare them as extras later.
 dependencies = []
 
+[project.optional-dependencies]
+# Real Claude provider adapter (imported lazily; only used when FORGE_LLM_PROVIDER=anthropic + key).
+anthropic = ["anthropic>=1.0"]
+
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"

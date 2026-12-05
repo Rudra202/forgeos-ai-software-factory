@@ -1,21 +1,23 @@
 """Provider-independent LLM interface.
 
-Adapters (mock, Anthropic, OpenAI-compatible, ...) implement ``LLMProvider``. Credentials
-are passed to an adapter's constructor by forge-api from server-side settings; they never
-appear in requests, results or logs produced by this layer.
+Adapters (mock, Anthropic, ...) implement ``LLMProvider``. Credentials are passed to an adapter's
+constructor by forge-api from server-side settings; they never appear in requests, results or logs.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
 Role = Literal["system", "user", "assistant"]
+#: Structured-output field types understood by every provider.
+FieldType = Literal["string", "string_list"]
 
 
 class ProviderError(Exception):
-    """Raised by adapters for timeouts, auth failures, rate limits or malformed output."""
+    """Raised by adapters for timeouts, auth failures, rate limits, refusals or malformed output."""
 
 
 @dataclass(frozen=True)
@@ -32,9 +34,12 @@ class Message:
 class CompletionRequest:
     messages: tuple[Message, ...]
     max_tokens: int = 1024
+    #: Kept for providers that support it; adapters for models that reject sampling params ignore it.
     temperature: float = 0.0
     #: Ask the provider to return a single JSON object. Callers must still validate it.
     json_mode: bool = False
+    #: Optional structured-output contract: field name -> type. Implies ``json_mode``.
+    json_schema: Mapping[str, FieldType] | None = None
     timeout_s: float = 60.0
 
     def __post_init__(self) -> None:
@@ -46,6 +51,10 @@ class CompletionRequest:
             raise ValueError("temperature must be between 0 and 2")
         if self.timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
+        if self.json_schema is not None:
+            if not self.json_schema or any(t not in ("string", "string_list") for t in self.json_schema.values()):
+                raise ValueError("json_schema must map field names to 'string' or 'string_list'")
+            object.__setattr__(self, "json_mode", True)
 
 
 @dataclass(frozen=True)
