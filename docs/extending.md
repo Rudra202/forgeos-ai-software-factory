@@ -69,12 +69,17 @@ class MyProvider(LLMProvider):
         return Completion(text=..., provider=self.name, model=self.model, usage={...})
 ```
 
-Credentials come from forge-api settings (`FORGE_LLM_API_KEY`) via the constructor.
+Credentials come from forge-api settings (`FORGE_LLM_API_KEY`) via the constructor. Register the new
+name in `forge_control/providers/factory.py::build_provider`. A missing credential must fall back to the
+labelled `MockProvider` with a `fallback_reason`, never fail startup. Fallback behaviour is described in
+[operations.md](operations.md#provider-fallback).
 
 ## Add a decision engine (e.g. replace the mock with JEV)
 
 Subclass `DecisionEngine`, map the vendor response into `Decision`, raise `DecisionError` on
-failure. Phase 3 wraps engines in a fallback to deterministic rules. See `docs/jev-integration.md`.
+failure. Register it in `forge_control/decisions/factory.py::build_decision_engine`, wrapped in
+`FallbackDecisionEngine(primary, RuleBasedDecisionEngine(), timeout_s)` so a slow or broken engine never
+blocks a run. See `docs/jev-integration.md`.
 
 ## Add a tool
 

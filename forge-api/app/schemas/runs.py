@@ -35,6 +35,8 @@ class StepOut(OutputModel):
     requires_approval: bool
     status: str
     attempts: int
+    #: {"params": {...}, "previous_steps": [{"step_key", "status"}]}; null for steps not started yet.
+    input: dict[str, Any] | None
     summary: str | None
     output: dict[str, Any] | None
     error: str | None
@@ -61,6 +63,8 @@ class RunSummaryOut(OutputModel):
     provider: str
     provider_simulated: bool
     error: str | None
+    retry_count: int
+    last_retried_at: datetime | None
     created_by: uuid.UUID | None
     created_at: datetime
     started_at: datetime | None

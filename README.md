@@ -5,9 +5,10 @@ create projects, invite teammates, and run multi-agent workflows with human appr
 GitHub integration arrives in a later phase.
 
 > **Status: Phase 3 — persistent workflow execution.** Database-backed workflow runs and step runs
-> (queued → running → waiting_for_approval → completed / failed / rejected / cancelled / interrupted),
-> ordered agent execution with structured output propagation, tool-permission enforcement, retries,
-> human approval/rejection by project editors, cancellation, audit, and restart recovery.
+> (queued → running → waiting_for_approval → completed / failed / rejected / cancelled), ordered agent
+> execution with structured output propagation, tool-permission enforcement, automatic step retries,
+> retry of failed runs, human approval/rejection by project editors, cancellation, audit, and restart
+> recovery.
 > Built on Phase 2: Real auth (Argon2id, server-side sessions,
 > CSRF/Origin checks, rate limiting), PostgreSQL with Alembic migrations, workspace/project/member
 > management with tenant isolation, audit logging, a functional dashboard, and the forge-control
@@ -57,6 +58,7 @@ Open http://localhost:3000, register, and you land on your dashboard.
 | Full validation | `./scripts/test.ps1` |
 | Python tests only | `python -m uv run pytest` |
 | UI tests only | `corepack pnpm@12.26.0 --filter forge-ui test` |
+| Live smoke test (API running) | `python scripts/smoke_runs.py` |
 | API docs (dev) | http://127.0.0.1:8000/api/docs |
 
 ## What is real vs simulated
@@ -73,7 +75,45 @@ Open http://localhost:3000, register, and you land on your dashboard.
 
 The dashboard's *Platform mode* panel shows this live from `GET /api/v1/platform`.
 
+## Workflow runs
+
+A project editor starts a workflow from the project page; the run page refreshes periodically and
+shows each step, its agent output, retries, failures and the approval controls.
+
+```
+queued ──▶ running ──▶ waiting_for_approval ──approve──▶ queued (resumes at next step)
+              │                 ├──reject──▶ rejected
+              │                 └──cancel──▶ cancelled
+              ├──▶ completed
+              ├──▶ cancelled   (cancel requested; stops before the next step)
+              └──▶ failed ──retry──▶ queued (resumes at the failed step)
+```
+
+All endpoints are under `/api/v1`, require a session, and are scoped to projects in workspaces you
+belong to (other runs return 404). Viewers can read; starting, approving, rejecting, cancelling and
+retrying need the **editor** role. Approvals, rejections, cancellations and retries are audited.
+
+| Method & path | Purpose |
+|---|---|
+| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`) |
+| `GET /projects/{id}/runs` | Run history for a project |
+| `GET /runs/{id}` | Run detail with steps |
+| `GET /runs/{id}/steps/{step_key}` | One step's output, error and attempts |
+| `GET /runs/{id}/events` | Execution log |
+| `POST /runs/{id}/approve` · `/reject` | Decide the step awaiting approval (rejection needs a comment) |
+| `POST /runs/{id}/cancel` | Cancel a queued, running or paused run |
+| `POST /runs/{id}/retry` | Re-queue a **failed** run from the failed step; earlier results and approvals are kept. Rejected and cancelled runs must be started afresh |
+
+**Restart recovery:** on API startup, runs left `running` by a previous process are marked `failed`
+(their in-flight step becomes `interrupted`, with an explanatory error) and can be retried; `queued`
+runs are picked up again. Nothing is silently resumed mid-step.
+
+**Limitation (POC):** runs execute on a small thread pool inside the API process. Run **one** API
+process only; multiple processes or hosts would each run recovery and could interfere. A separate
+worker with a durable queue is future work.
+
 ## Docs
 
-- [Architecture](docs/architecture.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- Phase 3 reports: [progress](PHASE3_PROGRESS.md) · [QA](PHASE3_QA_REPORT.md) · [blockers](PHASE3_BLOCKERS.md)
 - [CONTRIBUTING](CONTRIBUTING.md) · [SECURITY](SECURITY.md)

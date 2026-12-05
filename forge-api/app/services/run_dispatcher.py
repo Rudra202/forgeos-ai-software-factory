@@ -17,6 +17,7 @@ POC limitation: one API process. Multiple processes would need a shared queue an
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +37,8 @@ from app.models import RunEvent, StepRun, WorkflowRun
 
 log = logging.getLogger("forgeos.runs")
 
-INTERRUPTED_MESSAGE = "Interrupted: the API stopped while this run was executing. Start a new run to retry."
+INTERRUPTED_MESSAGE = ("Interrupted: the API stopped while this run was executing. "
+                       "Retry resumes it from the interrupted step.")
 #: Step statuses whose output feeds later steps.
 _RESULT_STATUSES = {"succeeded": StepStatus.SUCCEEDED, "approved": StepStatus.SUCCEEDED,
                     "skipped": StepStatus.SKIPPED, "failed": StepStatus.FAILED}
@@ -45,6 +47,11 @@ MAX_EVENT_CHARS = 4000
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _json_safe(value: Any) -> Any:
+    """Workflow params are author-defined; coerce anything JSON can't hold (sets, enums...) to text."""
+    return json.loads(json.dumps(value, default=str))
 
 
 class DbEventSink:
@@ -67,8 +74,30 @@ class DbRunHooks:
             s.commit()
 
     def step_started(self, step: StepDef, attempt: int) -> None:
-        self._update_step(step.key, status="running", attempts=attempt, error=None,
-                          started_at=func.coalesce(StepRun.started_at, func.now()))
+        with self._maker() as s:
+            position = s.execute(
+                select(StepRun.position).where(StepRun.run_id == self._run_id, StepRun.step_key == step.key)
+            ).scalar_one()
+            # The engine hands a step its params plus every earlier result; those results are already
+            # committed (step_finished runs before the next step_started), so the snapshot is exact.
+            previous = s.execute(
+                select(StepRun.step_key, StepRun.status)
+                .where(StepRun.run_id == self._run_id, StepRun.position < position,
+                       StepRun.status.in_(tuple(_RESULT_STATUSES)))
+                .order_by(StepRun.position)
+            ).all()
+            step_input = {
+                "params": _json_safe(dict(step.params)),
+                "previous_steps": [{"step_key": key, "status": status} for key, status in previous],
+            }
+            s.execute(
+                update(StepRun).where(StepRun.run_id == self._run_id, StepRun.step_key == step.key)
+                .values(status="running", attempts=attempt, error=None, input=step_input,
+                        started_at=func.coalesce(StepRun.started_at, func.now()))
+            )
+            # Track the step in flight so a crash/restart retry resumes here, not at the last checkpoint.
+            s.execute(update(WorkflowRun).where(WorkflowRun.id == self._run_id).values(current_step_index=position))
+            s.commit()
         self._sink.log("info", f"Step started (attempt {attempt})" if attempt > 1 else "Step started", step_key=step.key)
 
     def step_finished(self, step: StepDef, result: StepResult, attempts: int) -> None:
@@ -152,7 +181,12 @@ class RunDispatcher:
                 self._execute(run_id)
         except Exception as exc:  # noqa: BLE001 - never leave a run stuck in 'running'
             log.exception("Run %s crashed", run_id)
-            self._finish(run_id, "failed", error=f"Internal error: {type(exc).__name__}")
+            error = f"Internal error: {type(exc).__name__}"
+            with self.maker() as s:
+                s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.status == "running")
+                          .values(status="interrupted", error=error, finished_at=func.now()))
+                s.commit()
+            self._finish(run_id, "failed", error=error)
 
     def _execute(self, run_id: uuid.UUID) -> None:
         with self.maker() as s:
@@ -197,10 +231,21 @@ class RunDispatcher:
 
     def _apply_outcome(self, run_id: uuid.UUID, outcome: EngineOutcome, sink: DbEventSink) -> None:
         if outcome.status == "waiting_for_approval":
+            # Pause only if nobody asked to cancel while the step was running; otherwise honour the cancel.
             with self.maker() as s:
-                s.execute(update(WorkflowRun).where(WorkflowRun.id == run_id)
-                          .values(status="waiting_for_approval", current_step_index=outcome.next_index))
+                paused = s.execute(
+                    update(WorkflowRun)
+                    .where(WorkflowRun.id == run_id, WorkflowRun.cancel_requested.is_(False))
+                    .values(status="waiting_for_approval", current_step_index=outcome.next_index)
+                    .returning(WorkflowRun.id)
+                ).first()
+                if not paused and outcome.approval_step:
+                    s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.step_key == outcome.approval_step,
+                                                    StepRun.status == "awaiting_approval").values(status="cancelled"))
                 s.commit()
+            if not paused:
+                self._finish(run_id, "cancelled", index=outcome.next_index)
+                sink.log("warning", "Run cancelled at approval checkpoint")
             return
         if outcome.status == "cancelled":
             self._finish(run_id, "cancelled", index=outcome.next_index)

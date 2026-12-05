@@ -192,6 +192,15 @@ export interface RunSummary {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /** Times POST /runs/{id}/retry resumed this run (migration 0003). */
+  retry_count: number;
+  last_retried_at: string | null;
+}
+
+/** Snapshot of what the engine handed the agent (migration 0003); earlier outputs are referenced, not copied. */
+export interface StepInput {
+  params: Record<string, unknown>;
+  previous_steps: { step_key: string; status: string }[];
 }
 
 export interface RunStep {
@@ -204,6 +213,8 @@ export interface RunStep {
   status: StepStatus;
   attempts: number;
   summary: string | null;
+  /** Null for steps not started yet and for steps of runs created before migration 0003. */
+  input: StepInput | null;
   output: Record<string, unknown> | null;
   error: string | null;
   simulated: boolean;

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { apiRequest } from '../lib/api';
-import { formatDuration, isActive, isTerminal, outputFields, runStatusLabel, runStatusTone, stepStatusLabel, stepStatusTone } from '../lib/runs';
+import { canActOnRuns, canCancel, canRetry, formatDuration, inputFields, isActive, retrySummary, isTerminal, outputFields, runStatusLabel, runStatusTone, stepStatusLabel, stepStatusTone } from '../lib/runs';
 
 describe('run status helpers', () => {
   it('classifies terminal and active states', () => {
@@ -36,6 +36,48 @@ describe('run status helpers', () => {
       { key: 'requirements', label: 'Requirements', value: ['a', 'b'] },
     ]);
     expect(outputFields(null)).toEqual([]);
+  });
+});
+
+describe('step input and retry display', () => {
+  it('turns an input snapshot into display fields', () => {
+    expect(inputFields(null)).toEqual([]);
+    expect(inputFields({ params: { depth: 2 }, previous_steps: [{ step_key: 'plan', status: 'approved' }] })).toEqual([
+      { key: 'params', label: 'Parameters', value: JSON.stringify({ depth: 2 }, null, 2) },
+      { key: 'previous_steps', label: 'Received results from', value: ['plan (approved)'] },
+    ]);
+    expect(inputFields({ params: {}, previous_steps: [] })[0]!.value).toBe('None');
+  });
+
+  it('summarises retries', () => {
+    expect(retrySummary(0)).toBe('');
+    expect(retrySummary(1)).toBe('Retried 1 time');
+    expect(retrySummary(4)).toBe('Retried 4 times');
+  });
+});
+
+describe('run permissions', () => {
+  it('lets only editors and owners act', () => {
+    expect(canActOnRuns('owner')).toBe(true);
+    expect(canActOnRuns('editor')).toBe(true);
+    expect(canActOnRuns('viewer')).toBe(false);
+  });
+
+  it('offers retry only for failed runs to editors and owners', () => {
+    expect(canRetry({ status: 'failed', role: 'editor' })).toBe(true);
+    expect(canRetry({ status: 'failed', role: 'owner' })).toBe(true);
+    expect(canRetry({ status: 'failed', role: 'viewer' })).toBe(false);
+    for (const status of ['queued', 'running', 'waiting_for_approval', 'completed', 'cancelled', 'rejected'] as const) {
+      expect(canRetry({ status, role: 'owner' })).toBe(false);
+    }
+  });
+
+  it('offers cancel only while the run can still change', () => {
+    expect(canCancel({ status: 'running', role: 'editor', cancel_requested: false })).toBe(true);
+    expect(canCancel({ status: 'waiting_for_approval', role: 'owner', cancel_requested: false })).toBe(true);
+    expect(canCancel({ status: 'running', role: 'editor', cancel_requested: true })).toBe(false);
+    expect(canCancel({ status: 'running', role: 'viewer', cancel_requested: false })).toBe(false);
+    expect(canCancel({ status: 'failed', role: 'owner', cancel_requested: false })).toBe(false);
   });
 });
 

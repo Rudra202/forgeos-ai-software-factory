@@ -93,6 +93,21 @@ def test_resume_after_approval_continues_from_next_step(app, user_a, project_a, 
     assert done["status"] == "completed"
 
 
+def test_step_input_snapshot_records_params_and_previous_steps(user_a, project_a) -> None:
+    run = wait_for(user_a, start(user_a, project_a["id"])["id"], {"waiting_for_approval"})
+    inputs = {s["step_key"]: s["input"] for s in run["steps"]}
+    for snapshot in inputs.values():
+        # Only what the engine hands the agent: no prompts, task text or provider details.
+        assert set(snapshot) == {"params", "previous_steps"} and isinstance(snapshot["params"], dict)
+    assert inputs["requirements"]["previous_steps"] == []
+    assert inputs["architecture"]["previous_steps"] == [{"step_key": "requirements", "status": "succeeded"}]
+    assert [p["step_key"] for p in inputs["review"]["previous_steps"]] == [
+        "requirements", "architecture", "implementation", "testing"]
+    assert {p["step_key"]: p["status"] for p in inputs["review"]["previous_steps"]}["testing"] == "skipped"
+    step = user_a.get(f"{API}/runs/{run['id']}/steps/implementation").json()
+    assert step["input"] == inputs["implementation"]
+
+
 # --- rejection & approval validation ----------------------------------------------------------
 
 def test_rejection_requires_comment_and_ends_run(user_a, project_a) -> None:
@@ -145,15 +160,17 @@ def test_cancel_waiting_run_and_terminal_conflict(user_a, project_a) -> None:
 
 
 def test_cancel_running_run_stops_before_next_step(app, user_a, project_a) -> None:
-    gate = threading.Event()
+    gate, entered = threading.Event(), threading.Event()
 
     def slow(request):
+        entered.set()
         gate.wait(5)
         return MockProvider._default_text(request)
 
     set_provider(app, MockProvider(slow))
     run = start(user_a, project_a["id"])
-    wait_for(user_a, run["id"], {"running"})
+    # Cancel only once the first agent call is in flight; 'running' alone also covers classification.
+    assert entered.wait(10)
     res = user_a.post(f"{API}/runs/{run['id']}/cancel")
     assert res.status_code == 200 and res.json()["cancel_requested"] is True
     gate.set()
@@ -161,6 +178,28 @@ def test_cancel_running_run_stops_before_next_step(app, user_a, project_a) -> No
     assert done["status"] == "cancelled"
     statuses = [s["status"] for s in done["steps"]]
     assert statuses[0] == "succeeded" and set(statuses[1:]) == {"cancelled"}
+
+
+def test_cancel_during_approval_step_does_not_pause(app, user_a, project_a) -> None:
+    """A cancel requested while the approval step's agent runs must end the run, not leave it waiting."""
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow_reviewer(request):
+        if "code reviewer" in request.messages[0].content:
+            entered.set()
+            gate.wait(5)
+        return MockProvider._default_text(request)
+
+    set_provider(app, MockProvider(slow_reviewer))
+    run = start(user_a, project_a["id"])
+    assert entered.wait(10)
+    assert user_a.post(f"{API}/runs/{run['id']}/cancel").json()["cancel_requested"] is True
+    gate.set()
+    done = wait_for(user_a, run["id"], TERMINAL | {"waiting_for_approval"})
+    assert done["status"] == "cancelled"
+    steps = {s["step_key"]: s["status"] for s in done["steps"]}
+    assert steps["requirements"] == "succeeded" and steps["review"] == "cancelled"
+    assert user_a.post(f"{API}/runs/{run['id']}/approve", json={"step_key": "review"}).status_code == 409
 
 
 # --- failure and retry ------------------------------------------------------------------------
@@ -195,6 +234,48 @@ def test_step_retry_is_recorded(app, user_a, project_a) -> None:
     assert impl["status"] == "succeeded" and impl["attempts"] == 2
     messages = [e["message"] for e in user_a.get(f"{API}/runs/{run['id']}/events").json()]
     assert any("retrying" in m for m in messages)
+
+
+def test_failed_run_can_be_retried_from_failed_step(app, user_a, project_a, sync_engine) -> None:
+    broken = {"on": True}
+
+    def architect_until_fixed(request):
+        if broken["on"] and "software architect" in request.messages[0].content:
+            return "this is not JSON"
+        return MockProvider._default_text(request)
+
+    set_provider(app, MockProvider(architect_until_fixed))
+    run = wait_for(user_a, start(user_a, project_a["id"])["id"], TERMINAL)
+    assert run["status"] == "failed" and run["current_step_index"] == 1
+
+    broken["on"] = False
+    assert run["retry_count"] == 0 and run["last_retried_at"] is None
+    res = user_a.post(f"{API}/runs/{run['id']}/retry")
+    assert res.status_code == 200 and res.json()["status"] in ("queued", "running") and res.json()["error"] is None
+    assert res.json()["retry_count"] == 1 and res.json()["last_retried_at"]
+    done = wait_for(user_a, run["id"], {"waiting_for_approval"})
+    steps = {s["step_key"]: s for s in done["steps"]}
+    assert steps["architecture"]["status"] == "succeeded" and steps["implementation"]["status"] == "succeeded"
+    with sync_engine.connect() as conn:
+        attempts = dict(conn.execute(text("SELECT step_key, attempts FROM step_runs WHERE run_id = :r"),
+                                     {"r": run["id"]}).all())
+        actions = [r[0] for r in conn.execute(text("SELECT action FROM audit_logs WHERE target_id = :r"),
+                                              {"r": run["id"]}).all()]
+    assert attempts["requirements"] == 1  # earlier successful step was not re-executed
+    assert "run.retry" in actions
+    # Only failed runs qualify.
+    assert user_a.post(f"{API}/runs/{run['id']}/retry").status_code == 409
+
+
+def test_retry_requires_editor_and_membership(app, user_a, user_b, project_a) -> None:
+    set_provider(app, MockProvider(lambda r: "not JSON" if "software architect" in r.messages[0].content
+                                   else MockProvider._default_text(r)))
+    run = wait_for(user_a, start(user_a, project_a["id"])["id"], TERMINAL)
+    assert run["status"] == "failed"
+    assert user_b.post(f"{API}/runs/{run['id']}/retry").status_code == 404  # outsider: invisible
+    user_a.post(f"{API}/workspaces/{project_a['workspace_id']}/members", json={"email": "bob@example.com", "role": "viewer"})
+    assert user_b.post(f"{API}/runs/{run['id']}/retry").status_code == 403  # viewer: read-only
+    assert user_a.get(f"{API}/runs/{run['id']}").json()["status"] == "failed"
 
 
 # --- validation -------------------------------------------------------------------------------
@@ -281,6 +362,70 @@ def test_restart_recovery_marks_interrupted_and_requeues(app, user_a, project_a,
     assert review["status"] == "interrupted"
     assert {s["step_key"]: s["status"] for s in failed["steps"]}["requirements"] == "succeeded"  # results kept
     assert wait_for(user_a, queued["id"], TERMINAL)["status"] == "completed"
+
+
+def test_retry_after_crash_resumes_at_interrupted_step_and_keeps_earlier_outputs(
+        app, user_a, project_a, sync_engine) -> None:
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow_developer(request):
+        if "senior developer" in request.messages[0].content:
+            entered.set()
+            gate.wait(5)
+        return MockProvider._default_text(request)
+
+    set_provider(app, MockProvider(slow_developer))
+    run = start(user_a, project_a["id"])
+    assert entered.wait(10)
+    # The in-flight step is tracked, not just the last checkpoint.
+    assert user_a.get(f"{API}/runs/{run['id']}").json()["current_step_index"] == 2
+    gate.set()
+    run = wait_for(user_a, run["id"], {"waiting_for_approval"})
+    before = {s["step_key"]: s for s in run["steps"]}
+
+    with sync_engine.begin() as conn:
+        # Recreate the state a crash during step 3 ('implementation') leaves behind.
+        conn.execute(text("UPDATE workflow_runs SET status='running', current_step_index=2 WHERE id = :r"),
+                     {"r": run["id"]})
+        conn.execute(text("UPDATE step_runs SET status='running' WHERE run_id = :r AND step_key='implementation'"),
+                     {"r": run["id"]})
+        conn.execute(text("UPDATE step_runs SET status='pending' WHERE run_id = :r AND position > 2"),
+                     {"r": run["id"]})
+    app.state.dispatcher.recover()
+    assert user_a.get(f"{API}/runs/{run['id']}").json()["status"] == "failed"
+
+    assert user_a.post(f"{API}/runs/{run['id']}/retry").status_code == 200
+    done = wait_for(user_a, run["id"], {"waiting_for_approval"})
+    after = {s["step_key"]: s for s in done["steps"]}
+    for key in ("requirements", "architecture"):
+        assert after[key]["status"] == "succeeded" and after[key]["attempts"] == 1
+        assert after[key]["output"] == before[key]["output"]
+        assert after[key]["finished_at"] == before[key]["finished_at"]  # not re-executed
+    assert after["implementation"]["status"] == "succeeded"
+
+
+def test_retry_refused_on_archived_project(app, user_a, project_a, sync_engine) -> None:
+    set_provider(app, MockProvider(lambda r: "not JSON" if "software architect" in r.messages[0].content
+                                   else MockProvider._default_text(r)))
+    run = wait_for(user_a, start(user_a, project_a["id"])["id"], TERMINAL)
+    with sync_engine.begin() as conn:
+        conn.execute(text("UPDATE projects SET status='archived' WHERE id = :p"), {"p": project_a["id"]})
+    res = user_a.post(f"{API}/runs/{run['id']}/retry")
+    assert res.status_code == 409 and "Archived" in res.json()["detail"]
+
+
+def test_retry_refused_when_workflow_definition_changed(app, user_a, project_a, sync_engine) -> None:
+    set_provider(app, MockProvider(lambda r: "not JSON" if "software architect" in r.messages[0].content
+                                   else MockProvider._default_text(r)))
+    run = wait_for(user_a, start(user_a, project_a["id"])["id"], TERMINAL)
+    assert run["status"] == "failed"
+    with sync_engine.begin() as conn:
+        # Persisted steps no longer match the registered definition (as after a workflow edit).
+        conn.execute(text("UPDATE step_runs SET step_key='renamed' WHERE run_id = :r AND step_key='testing'"),
+                     {"r": run["id"]})
+    res = user_a.post(f"{API}/runs/{run['id']}/retry")
+    assert res.status_code == 409 and "definition changed" in res.json()["detail"]
+    assert user_a.get(f"{API}/runs/{run['id']}").json()["status"] == "failed"  # untouched
 
 
 def test_run_state_survives_new_app_instance(user_a, project_a, settings) -> None:

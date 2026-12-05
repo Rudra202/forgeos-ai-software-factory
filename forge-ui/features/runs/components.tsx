@@ -6,9 +6,14 @@ import { useState, type FormEvent } from 'react';
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, LoadingState, TextArea, formatDate } from '@/components/ui';
 import { useMutation } from '@/hooks/useApiData';
 import type { RunDetail, RunEvent, RunStep, RunSummary, Workflow } from '@/lib/api';
+import type { DisplayField } from '@/lib/runs';
 import {
+  canActOnRuns,
+  canRetry,
   formatDuration,
+  inputFields,
   outputFields,
+  retrySummary,
   runStatusLabel,
   runStatusTone,
   stepStatusLabel,
@@ -111,6 +116,7 @@ export function RunList({ runs }: { runs: RunSummary[] }) {
               </p>
             </div>
             <div className="flex items-center gap-2">
+              {r.retry_count > 0 && <Badge>retried {r.retry_count}×</Badge>}
               {r.provider_simulated && <Badge tone="amber">mock</Badge>}
               <RunStatusBadge status={r.status} />
             </div>
@@ -123,11 +129,9 @@ export function RunList({ runs }: { runs: RunSummary[] }) {
 
 // ---- timeline ------------------------------------------------------------------------------------
 
-function StepOutput({ step }: { step: RunStep }) {
-  const fields = outputFields(step.output);
-  if (fields.length === 0) return null;
+function FieldList({ fields }: { fields: DisplayField[] }) {
   return (
-    <dl className="mt-3 flex flex-col gap-3 text-sm">
+    <dl className="mt-2 flex flex-col gap-3 text-sm">
       {fields.map((f) => (
         <div key={f.key}>
           <dt className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{f.label}</dt>
@@ -152,9 +156,32 @@ function StepOutput({ step }: { step: RunStep }) {
   );
 }
 
+/** Inputs (params + earlier results received) beside the agent's output, rendered the same way. */
+function StepDetail({ step }: { step: RunStep }) {
+  const inputs = inputFields(step.input);
+  const outputs = outputFields(step.output);
+  if (inputs.length === 0 && outputs.length === 0) return null;
+  return (
+    <div className="mt-3 grid gap-4 md:grid-cols-2">
+      {inputs.length > 0 && (
+        <section aria-label="Inputs">
+          <h3 className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Inputs</h3>
+          <FieldList fields={inputs} />
+        </section>
+      )}
+      {outputs.length > 0 && (
+        <section aria-label="Output">
+          <h3 className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Output</h3>
+          <FieldList fields={outputs} />
+        </section>
+      )}
+    </div>
+  );
+}
+
 function StepItem({ step, agentName }: { step: RunStep; agentName: string }) {
   const [open, setOpen] = useState(step.status === 'awaiting_approval' || step.status === 'failed');
-  const hasDetail = Boolean(step.output || step.error);
+  const hasDetail = Boolean(step.input || step.output);
   return (
     <li className="relative pl-8">
       <span
@@ -188,10 +215,10 @@ function StepItem({ step, agentName }: { step: RunStep; agentName: string }) {
         )}
         {hasDetail && (
           <button type="button" onClick={() => setOpen((o) => !o)} className="mt-2 text-xs font-medium text-indigo-600 hover:underline">
-            {open ? 'Hide agent output' : 'Show agent output'}
+            {open ? 'Hide inputs and output' : 'Show inputs and output'}
           </button>
         )}
-        {open && <StepOutput step={step} />}
+        {open && <StepDetail step={step} />}
       </div>
     </li>
   );
@@ -215,7 +242,7 @@ export function ApprovalPanel({ run, onDecided }: { run: RunDetail; onDecided: (
   const [error, setError] = useState<string>();
   const { pending, run: mutate } = useMutation();
   if (!step || run.status !== 'waiting_for_approval') return null;
-  const canDecide = run.role === 'owner' || run.role === 'editor';
+  const canDecide = canActOnRuns(run.role);
 
   async function decide(approve: boolean) {
     if (!approve && !comment.trim()) return setError('Add a comment explaining the rejection');
@@ -254,6 +281,44 @@ export function ApprovalPanel({ run, onDecided }: { run: RunDetail; onDecided: (
   );
 }
 
+/** "Retried N times (last <time>)" for runs resumed with Retry; nothing otherwise. */
+export function RetryHistoryNote({ run }: { run: Pick<RunSummary, 'retry_count' | 'last_retried_at'> }) {
+  const summary = retrySummary(run.retry_count);
+  if (!summary) return null;
+  return (
+    <p className="text-xs text-zinc-500">
+      {summary}
+      {run.last_retried_at && ` (last ${formatDate(run.last_retried_at)})`}
+    </p>
+  );
+}
+
+// ---- retry ---------------------------------------------------------------------------------------
+
+/** Retry a failed run in place: resumes from the failed step. Rendered only for failed runs and editors/owners. */
+export function RetryRunButton({ run, onRetried }: { run: RunDetail; onRetried: (run: RunDetail) => void }) {
+  const [error, setError] = useState<string>();
+  const { pending, run: mutate } = useMutation();
+  if (!canRetry(run)) return null;
+
+  async function retry() {
+    setError(undefined);
+    const result = await mutate(() => runsApi.retry(run.id));
+    if (result.ok) onRetried(result.data);
+    else setError(result.error.message);
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Button pending={pending} onClick={retry}>
+        Retry
+      </Button>
+      {error && <ErrorState message={error} />}
+      <p className="text-xs text-zinc-500">Resumes from the failed step; earlier results are kept.</p>
+    </div>
+  );
+}
+
 export function ApprovalHistory({ run }: { run: RunDetail }) {
   if (run.approvals.length === 0) return null;
   return (
@@ -282,9 +347,23 @@ const LEVEL_CLASS: Record<RunEvent['level'], string> = {
   error: 'text-red-700 dark:text-red-300',
 };
 
-export function EventLog({ events, loading, error, onRetry }: { events?: RunEvent[]; loading: boolean; error?: string; onRetry: () => void }) {
+export function EventLog({
+  events,
+  loading,
+  error,
+  truncated = false,
+  onRetry,
+}: {
+  events?: RunEvent[];
+  loading: boolean;
+  error?: string;
+  /** Older events were dropped to bound memory; only the newest are shown. */
+  truncated?: boolean;
+  onRetry: () => void;
+}) {
   return (
     <Card title="Execution log">
+      {truncated && events && <p className="mb-2 text-xs text-zinc-500">Showing the latest {events.length} events; older events are not shown.</p>}
       {loading && !events && <LoadingState />}
       {error && <ErrorState message={error} onRetry={onRetry} />}
       {events &&

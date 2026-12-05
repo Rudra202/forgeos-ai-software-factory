@@ -125,6 +125,48 @@ async def cancel(db: AsyncSession, user: User, run_id: uuid.UUID, *, ip: str | N
     return run
 
 
+async def retry(db: AsyncSession, user: User, run_id: uuid.UUID, *, dispatcher: RunDispatcher,
+                ip: str | None) -> WorkflowRun:
+    """Re-queue a failed run from the step where it stopped.
+
+    Steps before ``current_step_index`` keep their results (including approvals); the failed or
+    interrupted step and everything after it are reset to ``pending``. Only ``failed`` runs qualify:
+    rejected and cancelled runs reflect a human decision and must be started afresh.
+    """
+    access = await run_access(db, user, run_id, "editor", lock=True)
+    run = access.run
+    project = await db.get(Project, run.project_id)
+    assert project is not None
+    workspace_id = project.workspace_id
+    if project.status != "active":
+        raise Conflict("Archived projects cannot retry workflow runs")
+    if run.status != "failed":
+        raise Conflict(f"Only failed runs can be retried (status: {run.status})")
+    if run.workflow_key not in dispatcher.registries.workflows:
+        raise Conflict(f"Workflow '{run.workflow_key}' is no longer registered")
+    # Same guard as the dispatcher: persisted step rows must still match the definition, or the
+    # re-queued run would fail again at once. Refuse up front so the caller can start a new run.
+    definition = dispatcher.registries.workflows.get(run.workflow_key)
+    if [s.key for s in definition.steps] != [st.step_key for st in await repo.list_steps(db, run.id)]:
+        raise Conflict("Workflow definition changed since this run was created; start a new run")
+    from_index = run.current_step_index
+    await db.execute(
+        update(StepRun).where(StepRun.run_id == run.id, StepRun.position >= from_index)
+        .values(status="pending", attempts=0, input=None, summary=None, output=None, error=None, simulated=False,
+                started_at=None, finished_at=None)
+    )
+    run.status, run.error, run.finished_at, run.cancel_requested = "queued", None, None, False
+    run.retry_count, run.last_retried_at = run.retry_count + 1, func.now()
+    db.add(RunEvent(run_id=run.id, level="info",
+                    message=f"Retry requested by {user.display_name} from step {from_index + 1}"))
+    audit.record(db, "run.retry", actor_id=user.id, ip=ip, workspace_id=workspace_id, target_type="run",
+                 target_id=run.id, details={"from_step_index": from_index, "retry_count": run.retry_count})
+    await db.commit()
+    await db.refresh(run)
+    dispatcher.submit(run.id)
+    return run
+
+
 async def _workspace_of(db: AsyncSession, run: WorkflowRun) -> uuid.UUID:
     project = await db.get(Project, run.project_id)
     assert project is not None

@@ -3,8 +3,13 @@
 ## Status
 
 **Not connected.** No JEV documentation or credentials were available when this was written.
-ForgeOS ships `MockDecisionEngine` and (Phase 3) a deterministic rule-based fallback. No JEV endpoint,
-auth format or response schema has been assumed.
+ForgeOS ships `MockDecisionEngine`, the deterministic `RuleBasedDecisionEngine` (the default since
+Phase 3) and a `JevDecisionEngine` placeholder whose `decide()` always raises `DecisionError`. No JEV
+endpoint, auth format or response schema has been assumed.
+
+With `FORGE_DECISION_ENGINE=jev`, the factory wraps the placeholder in `FallbackDecisionEngine`, so every
+decision comes from the rules engine and the reason is shown on the platform panel. If
+`FORGE_JEV_BASE_URL` / `FORGE_JEV_API_KEY` are missing, rules are used directly.
 
 ## Boundary
 
@@ -15,7 +20,8 @@ forge-api settings (FORGE_DECISION_ENGINE, FORGE_JEV_BASE_URL, FORGE_JEV_API_KEY
 JevDecisionEngine(DecisionEngine)        ← to be implemented from real JEV docs
         │  maps JEV response → forge_control.decisions.Decision
         ▼
-Fallback wrapper (Phase 3): on timeout / error / invalid mapping → rule-based engine, logged
+FallbackDecisionEngine (implemented): on timeout (FORGE_DECISION_TIMEOUT_SECONDS) / error / invalid
+decision → RuleBasedDecisionEngine, reason logged
 ```
 
 ## Contract a JEV adapter must satisfy

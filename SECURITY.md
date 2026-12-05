@@ -32,6 +32,20 @@ Report suspected vulnerabilities privately to the maintainers; do not open publi
 | Execution | Disabled. No repository code runs anywhere. Execution request paths are validated (no absolute, `..`, drive, `\`, `:`, NUL). |
 | Headers | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`; API docs disabled in production |
 
+## Phase 3 controls: workflow runs
+
+| Area | Control |
+|---|---|
+| Tenant isolation | Every run, step, event and approval query joins the run's project to `workspace_members` for the acting user. Non-members get **404** on every run endpoint. Removing a member revokes access immediately |
+| Roles | Viewers read; starting, approving, rejecting, cancelling and retrying need `editor`/`owner` (403 otherwise). Roles are per workspace |
+| Approvals | Recorded against a real user (`approvals.user_id`, required) with decision, comment and timestamp. Only a `requires_approval` step pauses a run. Agents cannot request, grant or skip approval (non-terminal agent statuses are invalid output), and `Decision` has no approval/authorization field. Decisions lock the run row (`FOR UPDATE`), so concurrent approve/reject yields exactly one decision |
+| Input validation | Run inputs use `extra="forbid"`: smuggled `created_by`, `project_id`, `status`, `user_id` etc. are rejected with 422. Task ≤ 10 000 chars, comment ≤ 2 000, step output JSON ≤ 256 KB |
+| CSRF | Run mutations are covered by the same `X-Forge-Request` + Origin middleware (regression-tested per endpoint) |
+| Audit | `run.start`, `run.approve`, `run.reject`, `run.cancel`, `run.retry` with actor, workspace and details |
+| Tool permissions | Agents get only the tools their spec requires, and only with permissions granted by the workflow step |
+| Secrets | Provider and JEV keys are `SecretStr` server settings; never logged, returned or sent to the UI |
+| Execution | Still disabled: agents produce proposals only, no repository or user code runs, Docker runner not enabled |
+
 ## Code execution
 
 - `DisabledRunner` (current default): executes nothing; results report `executed_code=false`.
@@ -48,3 +62,7 @@ Report suspected vulnerabilities privately to the maintainers; do not open publi
 - Adding a member by email reveals to a workspace **owner** whether that email has an account.
 - No Content-Security-Policy yet.
 - Audit logs are append-only by convention, not enforced by DB permissions.
+- Workflow runs execute in the API process; a single API process is required (see `docs/operations.md`).
+- With a real provider, task text and earlier step outputs are sent to that provider. Don't put secrets in tasks.
+- The creator of a run may approve it: approval separates human from agent, not two humans (no four-eyes rule yet).
+- Run event logs are kept until the project is deleted; there is no retention policy yet.

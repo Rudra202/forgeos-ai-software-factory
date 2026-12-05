@@ -1,0 +1,84 @@
+# Phase 3 QA report
+
+Owner: T4 (`forgeos-fa`). Results below are only from runs that actually happened, with who ran them.
+Pytest runs use the shared `forgeos_test` database and are run only by the test-slot holder (T1), so
+concurrent runs can't corrupt each other.
+
+## Results
+
+| Check | Command | Result | Run by / when |
+|---|---|---|---|
+| Module boundaries | `python -m uv run python scripts/check_boundaries.py` (in `test.ps1`) | OK | T1, final tree |
+| Python tests (all) | `python -m uv run pytest -q` (in `test.ps1`) | **231 passed** | T1, final tree: includes all 14 `test_runs_qa.py` tests, `test_engine_qa.py`, `test_migrations.py` (round-trip through 0003) |
+| Migration drift | `python -m uv run alembic -c forge-api/alembic.ini check` | No new upgrade operations | T1, final tree |
+| UI unit + component tests | `corepack pnpm@12.26.0 --filter forge-ui test` | **69/69** (7 files) | T1, final tree |
+| TypeScript | `corepack pnpm@12.26.0 --filter forge-ui typecheck` | clean | T1, final tree |
+| Production build | `corepack pnpm@12.26.0 --filter forge-ui build` | OK | T1, final tree |
+| Full validation | `./scripts/test.ps1` | **EXIT 0, "All checks passed."** | T1, final tree |
+| Dev DB migrations | `./scripts/migrate.ps1` then `current` | `0003 (head)` | T1, final tree |
+| Live smoke test | `python scripts/smoke_runs.py` against the dev API (`forgeos` DB, migrated to 0003) | **15/15 PASS**, no errors in the API log | T1, final tree |
+
+Earlier intermediate runs (224 pytest, 58/61 vitest) were superseded by the final-tree runs above.
+
+## Requirement → test mapping
+
+API tests are in `forge-api/tests/`, control tests in `forge-control/tests/`, UI tests in `forge-ui/tests/`.
+
+| Requirement (brief Role D / §9) | Tests |
+|---|---|
+| Workflow execution ordering | `test_engine.py::test_runs_steps_in_order_and_propagates_outputs`; `test_runs.py::test_run_executes_in_order_pauses_for_approval_then_completes` |
+| Input/output propagation | `test_engine.py::test_each_step_sees_only_earlier_results`, `test_previous_results_are_read_only`; `test_engine_qa.py::test_outputs_propagate_across_approval_resume`, `test_step_params_reach_agent`, `test_continued_failure_is_visible_to_later_steps`; `test_runs.py::test_outputs_propagate_into_later_prompts`, `test_step_input_snapshot_records_params_and_previous_steps` |
+| Successful completion | `test_runs.py::test_run_executes_in_order_pauses_for_approval_then_completes`; smoke test |
+| Failure handling | `test_engine.py::test_failure_stops_run_and_keeps_earlier_results`, `test_unknown_agent_fails_step`; `test_engine_qa.py::test_failed_approval_step_fails_run_instead_of_pausing`; `test_runs.py::test_agent_failure_fails_run_and_keeps_earlier_results` |
+| Safe retry | Step retries: `test_engine.py::test_retry_until_success`, `test_retries_exhausted`; `test_engine_qa.py::test_exception_in_agent_is_retried_and_reported`, `test_invalid_output_counts_as_failed_attempt_and_is_retried`; `test_runs.py::test_step_retry_is_recorded`. Run retry: `test_runs.py::test_failed_run_can_be_retried_from_failed_step`, `test_retry_after_crash_resumes_at_interrupted_step_and_keeps_earlier_outputs`, `test_retry_refused_on_archived_project`, `test_retry_refused_when_workflow_definition_changed`; `test_runs_qa.py::test_retry_keeps_original_failure_in_execution_log`, `test_retry_refused_for_rejected_cancelled_completed_and_waiting_runs`; `test_engine_qa.py::test_resume_from_failed_step_reruns_only_that_step_onwards` |
+| Approval | `test_engine.py::test_approval_pauses_and_resume_continues`; `test_runs.py::test_resume_after_approval_continues_from_next_step`, `test_approval_must_target_the_awaiting_step`, `test_editor_member_can_approve`; `test_runs_qa.py::test_approval_and_rejection_rows_record_who_when_and_why`, `test_concurrent_approvals_produce_exactly_one_decision` |
+| Agents cannot approve | `test_engine.py::test_agent_cannot_request_or_grant_approval`; `test_decisions.py::test_decision_cannot_express_approval_bypass` |
+| Rejection | `test_runs.py::test_rejection_requires_comment_and_ends_run`; `test_runs_qa.py::test_approval_and_rejection_rows_record_who_when_and_why` |
+| Cancellation | `test_engine.py::test_cancellation_checked_between_steps`; `test_engine_qa.py::test_cancel_before_first_step_runs_nothing`, `test_cancel_on_resume_reports_resume_index`; `test_runs.py::test_cancel_waiting_run_and_terminal_conflict`, `test_cancel_running_run_stops_before_next_step`, `test_cancel_during_approval_step_does_not_pause`; smoke test |
+| Persistence | `test_runs.py::test_run_state_survives_new_app_instance`; `test_migrations.py` (single head, models = migrations, every revision downgrades and upgrades) |
+| Restart recovery | `test_runs.py::test_restart_recovery_marks_interrupted_and_requeues`, `test_retry_after_crash_resumes_at_interrupted_step_and_keeps_earlier_outputs` |
+| Two-user isolation | `test_runs.py::test_two_user_run_isolation` (every run endpoint → 404 for the other user); smoke test |
+| Unauthorized approval | `test_runs.py::test_viewer_can_read_but_not_approve_cancel_or_start`; `test_runs_qa.py::test_role_is_per_workspace_not_global`*, `test_removed_member_loses_access_and_cannot_decide`* |
+| Unauthorized cancellation | `test_runs.py::test_viewer_can_read_but_not_approve_cancel_or_start`, `test_two_user_run_isolation`; `test_runs_qa.py::test_role_is_per_workspace_not_global`* |
+| Cross-project access | `test_runs.py::test_two_user_run_isolation`; `test_runs_qa.py::test_project_run_lists_never_mix_projects`*, `test_deleting_project_removes_its_runs_and_history`*; `test_isolation.py` (Phase 2) |
+| ID manipulation | `test_runs_qa.py::test_smuggled_ids_and_status_fields_are_rejected`*; `test_isolation.py::test_cannot_move_project_or_change_owner_via_request_ids` |
+| Authentication required | `test_runs_qa.py::test_unauthenticated_requests_are_refused`* |
+| CSRF regression | `test_csrf.py` (7, Phase 2); `test_runs_qa.py::test_run_mutations_without_csrf_header_are_refused_and_change_nothing` (approve/reject/cancel/retry/start) |
+| Audit | `test_runs.py::test_audit_records_run_actions`; `test_runs_qa.py::test_retry_and_decisions_audit_actor_workspace_and_details` |
+| Tool permission boundaries | `test_engine.py::test_tool_permissions_enforced_and_tools_scoped`; `test_tools.py` |
+| Provider factory and fallback | `test_factories.py` (mock default, missing key → labelled mock, unknown name → fallback, Anthropic request shape, refusal/truncation/errors → `ProviderError`, key required) |
+| Decision factory, fallback and timeout | `test_factories.py::test_fallback_on_timeout`, `test_fallback_on_jev_error_and_invalid_decision`, `test_primary_used_when_healthy`, `test_jev_key_never_in_repr`, `test_decision_factory*`, `test_rules_engine_*` |
+| Module boundaries | `scripts/tests/test_boundaries.py` (repo clean, forbidden import detected) + `check_boundaries.py` step in `test.ps1` |
+| Event log polling | `test_runs_qa.py::test_event_polling_with_after_returns_only_newer_events`; UI `run-events.test.ts` |
+| API/UI client and visibility | UI `runs_qa.test.ts` (role × status matrix for retry/cancel, CSRF header only on mutations, path encoding, 409/404 → `ApiError`), `runs-api.test.ts`, `runs.test.ts`, `run-components.test.tsx` (SSR states) |
+
+\* = added after the first integrated run; verified in the final-tree run (231 passed).
+
+## Integration verification (T4)
+
+| Boundary | Result |
+|---|---|
+| forge-control → forge-api | Contract §2 matches the code: `RunHooks.step_started` persists `current_step_index`; `EngineOutcome` fields are used as documented; factories are wired in `forge-api/app/main.py` from settings |
+| forge-api → forge-ui | Endpoints and paths match `features/runs/api.ts`. Mismatch found and **resolved**: step `input`, `retry_count` and `last_retried_at` (migration 0003) were missing from `forge-ui/lib/api.ts`. T3 added the types and the display; T4 re-verified vitest 69/69 and tsc clean |
+| Docs → code | Start command in docs corrected to include `--loop app.core.loop:selector_loop_factory` (from `scripts/dev.ps1`) |
+
+## Security review findings (T4)
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 1 | Retry after crash or restart restarted from a stale `current_step_index`, re-running and overwriting completed steps | Medium | Fixed by T1 (`step_started` persists the index) + test |
+| 2 | Retry allowed on archived projects (start is refused there) | Low | Fixed by T1 + test |
+| 3 | Crash path left the running step shown as `running` forever | Nit | Fixed by T1 (marked `interrupted`) |
+
+Reviewed and found sound: membership joins on every run query (404 for non-members), editor checks,
+`FOR UPDATE` on decisions, atomic `queued → running` claim, the conditional pause update for cancel at the
+checkpoint, global CSRF coverage, audit with workspace id, and no secrets in the diff (only a
+`sk-test-not-real` test fake).
+
+## Not verified
+
+- Anthropic adapter against the real API (no key; fake client only).
+- JEV (no docs; the adapter always falls back to rules).
+- Browser-driven end-to-end UI test (no Playwright in the repo); covered by unit/SSR tests + live API smoke test.
+- Multi-process API behaviour (unsupported by design).
+- Python lint (`ruff` not installed).

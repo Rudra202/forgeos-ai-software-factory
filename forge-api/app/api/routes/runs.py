@@ -99,6 +99,12 @@ async def reject(run_id: uuid.UUID, body: RejectionIn, request: Request, user: C
     return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
 
 
+@router.post("/runs/{run_id}/retry", response_model=RunDetailOut)
+async def retry(run_id: uuid.UUID, request: Request, user: CurrentUser, db: DB, client: Client) -> RunDetailOut:
+    run = await service.retry(db, user, run_id, dispatcher=request.app.state.dispatcher, ip=client.ip)
+    return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
+
+
 @router.post("/runs/{run_id}/cancel", response_model=RunDetailOut)
 async def cancel(run_id: uuid.UUID, user: CurrentUser, db: DB, client: Client) -> RunDetailOut:
     run = await service.cancel(db, user, run_id, ip=client.ip)

@@ -1,16 +1,17 @@
 'use client';
 
 import { useParams, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Badge, Breadcrumbs, Button, Card, ErrorState, LoadingState, formatDate } from '@/components/ui';
 import { useCatalog } from '@/features/catalog/components';
 import { projectsApi } from '@/features/projects/api';
 import { runsApi } from '@/features/runs/api';
-import { ApprovalHistory, ApprovalPanel, EventLog, RunStatusBadge, RunTimeline, SimulatedBadge } from '@/features/runs/components';
+import { useRunEvents } from '@/features/runs/useRunEvents';
+import { ApprovalHistory, ApprovalPanel, EventLog, RetryHistoryNote, RetryRunButton, RunStatusBadge, RunTimeline, SimulatedBadge } from '@/features/runs/components';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
-import { formatDuration, isActive, isTerminal } from '@/lib/runs';
+import { canActOnRuns, canCancel, formatDuration, isActive, isTerminal } from '@/lib/runs';
 
 const POLL_MS = 1500;
 
@@ -22,7 +23,7 @@ export default function RunPage() {
     const project = await projectsApi.get(r.project_id, signal);
     return { run: r, project };
   }, [id]);
-  const events = useApiData((signal) => runsApi.events(id, signal), [id]);
+  const events = useRunEvents(id);
   const catalog = useCatalog();
   const [actionError, setActionError] = useState<string>();
   const { pending, run: mutate } = useMutation();
@@ -32,11 +33,16 @@ export default function RunPage() {
   useInterval(
     () => {
       run.reload();
-      events.reload();
+      void events.fetchNew();
     },
     POLL_MS,
     polling,
   );
+  // Pick up the events written by a status change (e.g. "Run completed") even after polling stops.
+  const { fetchNew } = events;
+  useEffect(() => {
+    if (status) void fetchNew();
+  }, [status, fetchNew]);
 
   if (run.status === 'loading') return <LoadingState />;
   if (run.status === 'error') {
@@ -49,12 +55,12 @@ export default function RunPage() {
   }
 
   const { run: r, project } = run.data;
-  const canAct = r.role === 'owner' || r.role === 'editor';
+  const canAct = canActOnRuns(r.role);
   const agentNames = Object.fromEntries((catalog.data?.agents ?? []).map((a) => [a.key, a.name]));
   const workflowName = catalog.data?.workflows.find((w) => w.key === r.workflow_key)?.name ?? r.workflow_key;
   const refresh = () => {
     run.reload();
-    events.reload();
+    void events.fetchNew();
   };
 
   async function cancel() {
@@ -90,6 +96,7 @@ export default function RunPage() {
         <p className="mt-2 text-xs text-zinc-500">
           Started {formatDate(r.created_at)} · Duration {formatDuration(r.started_at, r.finished_at)} · Provider <code>{r.provider}</code>
         </p>
+        <RetryHistoryNote run={r} />
       </div>
 
       {r.error && <ErrorState message={r.error} />}
@@ -107,23 +114,25 @@ export default function RunPage() {
             <RunTimeline run={r} agentNames={agentNames} />
           </Card>
           <EventLog
-            events={events.data}
-            loading={events.status === 'loading'}
-            error={events.status === 'error' ? events.error.message : undefined}
-            onRetry={events.reload}
+            events={events.events}
+            loading={events.loading}
+            error={events.error}
+            truncated={events.truncated}
+            onRetry={() => void events.fetchNew()}
           />
         </div>
         <div className="flex flex-col gap-6">
           {canAct && (
             <Card title="Actions">
               <div className="flex flex-col gap-2">
-                {!isTerminal(r.status) && !r.cancel_requested && (
+                {canCancel(r) && (
                   <Button variant="secondary" pending={pending} onClick={cancel}>
                     Cancel run
                   </Button>
                 )}
+                <RetryRunButton run={r} onRetried={refresh} />
                 {isTerminal(r.status) && (
-                  <Button pending={pending} onClick={runAgain}>
+                  <Button variant={r.status === 'failed' ? 'secondary' : undefined} pending={pending} onClick={runAgain}>
                     Run again
                   </Button>
                 )}

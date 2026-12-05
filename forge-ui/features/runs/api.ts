@@ -1,4 +1,5 @@
 import { apiRequest, type RunDetail, type RunEvent, type RunSummary } from '@/lib/api';
+import { EVENT_PAGE_SIZE } from '@/lib/runs';
 
 const run = (id: string) => `/runs/${encodeURIComponent(id)}`;
 
@@ -8,10 +9,16 @@ export const runsApi = {
   start: (projectId: string, body: { workflow_key: string; task: string }) =>
     apiRequest<RunDetail>(`/projects/${encodeURIComponent(projectId)}/runs`, { method: 'POST', body }),
   get: (id: string, signal?: AbortSignal) => apiRequest<RunDetail>(run(id), { signal }),
-  events: (id: string, signal?: AbortSignal) => apiRequest<RunEvent[]>(`${run(id)}/events`, { query: { limit: '500' }, signal }),
+  /** One page of events in ascending id order; `after` returns only events with a greater id. */
+  events: (id: string, signal?: AbortSignal, page: { after?: number; limit?: number } = {}) =>
+    apiRequest<RunEvent[]>(`${run(id)}/events`, {
+      query: { limit: String(page.limit ?? EVENT_PAGE_SIZE), ...(page.after ? { after: String(page.after) } : {}) },
+      signal,
+    }),
   approve: (id: string, body: { step_key: string; comment: string }) =>
     apiRequest<RunDetail>(`${run(id)}/approve`, { method: 'POST', body }),
   reject: (id: string, body: { step_key: string; comment: string }) =>
     apiRequest<RunDetail>(`${run(id)}/reject`, { method: 'POST', body }),
   cancel: (id: string) => apiRequest<RunDetail>(`${run(id)}/cancel`, { method: 'POST' }),
+  retry: (id: string) => apiRequest<RunDetail>(`${run(id)}/retry`, { method: 'POST' }),
 };
