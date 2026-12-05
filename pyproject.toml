@@ -1,0 +1,33 @@
+# ForgeOS Python workspace root.
+# The root itself is not a package; it ties the two Python modules together so a single
+# `uv sync` creates one project-local .venv containing forge-api and forge-control.
+[project]
+name = "forgeos-workspace"
+version = "0.1.0"
+description = "ForgeOS monorepo workspace root (not a distributable package)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "forge-api",
+    "forge-control",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "httpx2",  # FastAPI/Starlette TestClient transport
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["forge-api", "forge-control"]
+
+[tool.uv.sources]
+forge-api = { workspace = true }
+forge-control = { workspace = true }
+
+[tool.pytest.ini_options]
+# importlib mode lets both modules keep a plain `tests/` folder without name clashes.
+addopts = "--import-mode=importlib -ra"
+testpaths = ["forge-control/tests", "forge-api/tests", "scripts/tests"]

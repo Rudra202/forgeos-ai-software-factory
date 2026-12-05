@@ -1,0 +1,97 @@
+# Extending ForgeOS
+
+Every extension is: **implement an interface → register it**. No API or engine edits.
+(Phase 3 adds a single `forge_control/registry/bootstrap.py` where built-ins are registered;
+until then, register into the registry objects directly.)
+
+## Add an agent
+
+```python
+from forge_control.agents import Agent, AgentSpec
+from forge_control.contracts import ExecutionContext, StepInputs, StepResult, StepStatus
+
+class ChangelogAgent(Agent):
+    spec = AgentSpec(
+        key="changelog_writer",
+        name="Changelog Writer",
+        description="Drafts a changelog entry from the proposed diff.",
+        capabilities=frozenset({"docs"}),
+        required_tools=frozenset(),          # tool keys this agent may use
+    )
+
+    def run(self, ctx: ExecutionContext, inputs: StepInputs) -> StepResult:
+        diff = inputs.previous["implement"].data.get("diff", "")
+        ...
+        return StepResult(status=StepStatus.SUCCEEDED, summary="Drafted changelog", data={...})
+
+agents.add(ChangelogAgent)
+```
+
+Rules: agents don't import other agents; they read earlier results from `inputs.previous`.
+Use `ctx.provider` for LLM calls (never a vendor SDK directly) and `ctx.events.log(...)` for logs.
+
+## Add a workflow
+
+```python
+from forge_control.workflows import StepDef, WorkflowDefinition
+
+workflows.add(WorkflowDefinition(
+    key="docs_update",
+    name="Docs update",
+    description="Plan, write docs, review, approve.",
+    steps=(
+        StepDef(key="plan", agent_key="project_manager", title="Plan"),
+        StepDef(key="write", agent_key="developer", title="Write docs",
+                granted_permissions=frozenset({"repo:read"})),
+        StepDef(key="review", agent_key="reviewer", title="Review", requires_approval=True),
+    ),
+))
+```
+
+Validate with `definition.missing_agents(agents)` before registering.
+
+## Add an AI provider
+
+```python
+from forge_control.providers import Completion, CompletionRequest, LLMProvider, ProviderError
+
+class MyProvider(LLMProvider):
+    name = "my_provider"
+    def __init__(self, api_key: str, model: str) -> None: ...
+    def complete(self, request: CompletionRequest) -> Completion:
+        # call the vendor, honour request.timeout_s, map errors to ProviderError
+        return Completion(text=..., provider=self.name, model=self.model, usage={...})
+```
+
+Credentials come from forge-api settings (`FORGE_LLM_API_KEY`) via the constructor.
+
+## Add a decision engine (e.g. replace the mock with JEV)
+
+Subclass `DecisionEngine`, map the vendor response into `Decision`, raise `DecisionError` on
+failure. Phase 3 wraps engines in a fallback to deterministic rules. See `docs/jev-integration.md`.
+
+## Add a tool
+
+```python
+from forge_control.tools import Tool, ToolResult, ToolSpec
+
+class LineCountTool(Tool):
+    spec = ToolSpec(key="line_count", description="Count lines in a repo file",
+                    permissions=frozenset({"repo:read"}))
+    def __init__(self, repo): self._repo = repo
+    def invoke(self, args):
+        path = args.get("path")
+        if not isinstance(path, str):
+            return ToolResult(ok=False, error="path required")
+        return ToolResult(ok=True, output=len(self._repo.read_file(path).splitlines()))
+
+tools.add(LineCountTool(repo))
+```
+
+An agent receives a tool only if it lists the key in `required_tools` and the workflow step grants
+the tool's permissions.
+
+## Add an integration
+
+Integrations live in `forge-api/app/integrations/<name>/` and, where relevant, implement a
+forge-control port (e.g. a GitLab `RepoReader`). They never live in forge-control.

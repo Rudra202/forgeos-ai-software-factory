@@ -1,0 +1,15 @@
+{
+  "name": "forgeos",
+  "private": true,
+  "description": "ForgeOS monorepo root. JavaScript workspace contains forge-ui; Python modules are managed by uv.",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "ui:dev": "pnpm --filter forge-ui dev",
+    "ui:build": "pnpm --filter forge-ui build",
+    "ui:test": "pnpm --filter forge-ui test",
+    "ui:typecheck": "pnpm --filter forge-ui typecheck"
+  }
+}

@@ -1,0 +1,6 @@
+packages:
+  - forge-ui
+
+# Dependency install scripts are blocked unless explicitly allowed (supply-chain hardening).
+# Nothing in forge-ui currently needs a build script; add entries here deliberately if one does.
+allowBuilds: {}
