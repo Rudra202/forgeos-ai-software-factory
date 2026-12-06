@@ -39,7 +39,7 @@ from forge_control.execution import DisabledRunner
 from forge_control.intelligence import AccessLimits, BoundedSnapshotAccess, RepoSnapshotTool
 from forge_control.providers import LLMProvider
 from forge_control.workflows import StepDef, WorkflowEngine
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import (
@@ -178,12 +178,19 @@ class EngineeringWorker:
 
     def _claim(self) -> uuid.UUID | None:
         with self.maker() as s:
-            candidate = s.scalar(select(EngineeringJob.id).where(EngineeringJob.status == "queued")
-                                 .order_by(EngineeringJob.created_at).limit(1).with_for_update(skip_locked=True))
+            # Fair across workspaces: serve the workspace that started an engineering job least recently first
+            # (round-robin), oldest job first within it. Row lock + SKIP LOCKED keeps claiming idempotent.
+            candidate = s.execute(text(
+                "SELECT j.id FROM engineering_jobs j JOIN engineering_tasks t ON t.id = j.task_id "
+                "JOIN projects p ON p.id = t.project_id WHERE j.status = 'queued' "
+                "ORDER BY (SELECT max(j2.started_at) FROM engineering_jobs j2 "
+                "JOIN engineering_tasks t2 ON t2.id = j2.task_id JOIN projects p2 ON p2.id = t2.project_id "
+                "WHERE p2.workspace_id = p.workspace_id) ASC NULLS FIRST, j.created_at "
+                "LIMIT 1 FOR UPDATE OF j SKIP LOCKED")).scalar()
             if candidate is None:
                 s.commit()
                 return None
-            s.execute(update(EngineeringJob).where(EngineeringJob.id == candidate).values(
+            s.execute(update(EngineeringJob).where(EngineeringJob.id == candidate, EngineeringJob.status == "queued").values(
                 status="running", attempts=EngineeringJob.attempts + 1, error=None, progress=0, stage="Starting",
                 started_at=func.now(), finished_at=None))
             s.commit()

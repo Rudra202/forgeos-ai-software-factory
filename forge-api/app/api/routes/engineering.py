@@ -51,6 +51,7 @@ async def _task_out(db, user, task_id: uuid.UUID) -> TaskOut:
     t: EngineeringTask = d["task"]
     return TaskOut.model_validate({**{c: getattr(t, c) for c in TaskOut.model_fields if hasattr(t, c)},
                                    "role": d["role"], "project_status": d["project_status"],
+                                   "snapshot_available": d["snapshot_available"],
                                    "active_job": d["active_job"], "latest_job": d["latest_job"], "decision": d["decision"]})
 
 

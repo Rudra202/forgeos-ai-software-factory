@@ -17,7 +17,17 @@ FieldType = Literal["string", "string_list"]
 
 
 class ProviderError(Exception):
-    """Raised by adapters for timeouts, auth failures, rate limits, refusals or malformed output."""
+    """Raised by adapters for timeouts, auth failures, rate limits, refusals or malformed output.
+
+    ``kind`` is a stable, machine-readable category (auth, permission, not_found, rate_limit, timeout, unavailable,
+    server, invalid_request, refusal, truncated, too_large, invalid_output, error); ``retryable`` says whether a later
+    attempt may succeed. Messages never contain credentials or request content.
+    """
+
+    def __init__(self, message: str, *, kind: str = "error", retryable: bool = False) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)

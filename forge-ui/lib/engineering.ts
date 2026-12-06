@@ -63,6 +63,8 @@ export interface Task extends TaskSummary {
   cancelled_at: string | null;
   role: Role;
   project_status: 'active' | 'archived';
+  /** False when the project has no completed repository snapshot: planning is refused until one is ingested. */
+  snapshot_available?: boolean;
   active_job: Job | null;
   latest_job: Job | null;
   decision: ApprovalRecord | null;

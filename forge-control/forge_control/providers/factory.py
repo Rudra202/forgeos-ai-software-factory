@@ -27,7 +27,8 @@ class ProviderSelection:
     fallback_reason: str | None = None
 
 
-def build_provider(name: str, *, api_key: str | None = None, model: str | None = None) -> ProviderSelection:
+def build_provider(name: str, *, api_key: str | None = None, model: str | None = None, max_retries: int = 2,
+                   max_output_tokens: int = 16_000) -> ProviderSelection:
     requested = (name or "mock").strip().lower()
     if requested == "mock":
         return ProviderSelection(MockProvider(), requested, "mock", simulated=True)
@@ -37,7 +38,8 @@ def build_provider(name: str, *, api_key: str | None = None, model: str | None =
         try:
             from forge_control.providers.anthropic import AnthropicProvider
 
-            return ProviderSelection(AnthropicProvider(api_key, model), requested, "anthropic", simulated=False)
+            provider = AnthropicProvider(api_key, model, max_retries=max_retries, max_output_tokens=max_output_tokens)
+            return ProviderSelection(provider, requested, "anthropic", simulated=False)
         except ImportError:
             return _fallback(requested, "the 'anthropic' package is not installed")
     return _fallback(requested, f"unknown provider '{requested}' (supported: {', '.join(SUPPORTED)})")

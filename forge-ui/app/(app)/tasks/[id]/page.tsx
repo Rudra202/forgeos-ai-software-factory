@@ -93,6 +93,8 @@ export default function TaskPage() {
       <div className="flex flex-wrap gap-2">
         {actions.plan && (
           <Button variant={t.current_plan_version ? 'secondary' : 'primary'} pending={pending}
+            disabled={t.snapshot_available === false}
+            title={t.snapshot_available === false ? 'No completed repository snapshot: link a repository and ingest a snapshot first' : undefined}
             onClick={() => void act(() => engineeringApi.requestPlan(t.id, { expected_version: t.version, client_request_id: newRequestId() }))}>
             {t.current_plan_version ? 'Re-plan' : 'Generate plan'}
           </Button>
@@ -114,6 +116,11 @@ export default function TaskPage() {
           </Button>
         )}
       </div>
+      {t.snapshot_available === false && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+          This project has no completed repository snapshot. Planning is unavailable until a repository is linked and a snapshot is ingested.
+        </p>
+      )}
       {actionError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{actionError}</p>}
       {job && (
         <Card title="Workflow">

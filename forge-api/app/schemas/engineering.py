@@ -104,6 +104,8 @@ class TaskOut(TaskSummaryOut):
     cancelled_at: datetime | None
     role: str
     project_status: str
+    #: Whether the project has a completed repository snapshot (planning needs one).
+    snapshot_available: bool = False
     active_job: JobOut | None
     latest_job: JobOut | None
     decision: ApprovalOut | None

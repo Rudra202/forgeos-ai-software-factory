@@ -124,6 +124,17 @@ async def _active_job(db: AsyncSession, task_id: uuid.UUID) -> EngineeringJob | 
     return (await db.execute(state.active_job_stmt(task_id))).scalars().first()
 
 
+async def _check_workspace_capacity(db: AsyncSession, workspace_id: uuid.UUID, settings: Settings) -> None:
+    """Bounded queue: refuse new work when a workspace already has too many queued or running jobs."""
+    active = (await db.execute(
+        select(func.count(EngineeringJob.id)).join(EngineeringTask, EngineeringTask.id == EngineeringJob.task_id)
+        .join(Project, Project.id == EngineeringTask.project_id)
+        .where(Project.workspace_id == workspace_id, EngineeringJob.status.in_(("queued", "running"))))).scalar_one()
+    if active >= settings.engineering_max_active_jobs_per_workspace:
+        raise TooManyRequests(f"This workspace already has {active} engineering jobs queued or running. "
+                              "Wait for some to finish and try again.", retry_after=30)
+
+
 # --- tasks -----------------------------------------------------------------------------------------------------
 
 async def create_task(db: AsyncSession, user: User, project_id: uuid.UUID, *, title: str, description: str,
@@ -173,9 +184,10 @@ async def task_detail(db: AsyncSession, user: User, task_id: uuid.UUID) -> dict[
     decision = None
     if task.current_patch_version is not None:
         decision = (await db.execute(state.current_decision_stmt(task))).scalars().first()
+    snapshot = await _latest_completed_snapshot(db, access.project.id)
     await db.commit()  # release the share lock now (objects stay loaded: expire_on_commit=False)
     return {"task": task, "role": access.role, "project_status": access.project.status, "active_job": active,
-            "latest_job": latest_job, "decision": decision}
+            "latest_job": latest_job, "decision": decision, "snapshot_available": snapshot is not None}
 
 
 async def update_task(db: AsyncSession, user: User, task_id: uuid.UUID, *, title: str | None, description: str | None,
@@ -233,6 +245,7 @@ async def _queue(db: AsyncSession, user: User, access: TaskAccess, *, kind: str,
             return active, False  # duplicate request: the job is already queued or running
         raise Conflict(f"A {active.kind} job is already running for this task")
     await _rate_limit(db, user, REQUEST_ACTIONS, settings.engineering_max_requests_per_hour, "engineering requests")
+    await _check_workspace_capacity(db, access.project.workspace_id, settings)
     job = EngineeringJob(task_id=task.id, kind=kind, workflow_key=workflow_key, status="queued", task_version=task.version,
                          snapshot_id=snapshot_id, plan_version=plan_version, patch_version=patch_version,
                          client_request_id=client_request_id, requested_by=user.id)
@@ -307,7 +320,11 @@ async def retry_job(db: AsyncSession, user: User, task_id: uuid.UUID, job_id: uu
                                .order_by(EngineeringJob.created_at.desc()).limit(1))).scalar_one()
     if latest != job.id:
         raise Conflict("Only the most recent job can be retried")
+    if job.attempts >= settings.engineering_max_job_attempts:
+        raise Conflict(f"This job has failed {job.attempts} times (limit {settings.engineering_max_job_attempts}); "
+                       "change the task or request a new plan instead of retrying")
     await _rate_limit(db, user, REQUEST_ACTIONS, settings.engineering_max_requests_per_hour, "engineering requests")
+    await _check_workspace_capacity(db, access.project.workspace_id, settings)
     job.status, job.error, job.progress, job.stage = "queued", None, 0, None
     job.task_version, job.started_at, job.finished_at = access.task.version, None, None
     await db.flush()
@@ -453,6 +470,7 @@ async def revise_patch(db: AsyncSession, user: User, task_id: uuid.UUID, version
     if await _active_job(db, task.id):
         raise Conflict("A job is running for this task; wait for it to finish")
     await _rate_limit(db, user, REQUEST_ACTIONS, settings.engineering_max_requests_per_hour, "engineering requests")
+    await _check_workspace_capacity(db, access.project.workspace_id, settings)
     overrides = []
     for f in files:
         try:

@@ -257,6 +257,22 @@ def test_ai_edits_are_applied_only_within_the_plan_and_the_prompt_is_safe() -> N
     assert "<untrusted_repository_data>" in request.messages[1].content
 
 
+def test_malformed_ai_edits_are_counted_and_credential_like_edits_refused() -> None:
+    access, results, _o = plan_for()
+
+    def respond(request):
+        edits = [json.dumps({"path": "app/services/orders.py", "search": "def list_orders():\n    return []",
+                             "replace": 'TOKEN = "ghp_' + "a" * 36 + '"\ndef list_orders():\n    return []'}),
+                 json.dumps({"path": "app/services/orders.py", "search": "x", "replace": "y", "extra": 1}),
+                 "not json"]
+        return json.dumps({"summary": "s", "edits": edits})
+
+    ws, _res, _out, _ctx = patch_for(results, access, provider=MockProvider(respond), use_llm=True)
+    assert "app/services/orders.py" not in ws.files or ws.generator == "placeholder"
+    assert any("credential-like" in r["reason"] for r in ws.rejected)
+    assert any("Refused 2 malformed" in n for n in ws.notes)
+
+
 def test_provider_failure_falls_back_to_a_labelled_placeholder() -> None:
     access, results, _o = plan_for()
     ws, _res, _out, _ctx = patch_for(results, access, provider=MockProvider(lambda r: "{not json"), use_llm=True)

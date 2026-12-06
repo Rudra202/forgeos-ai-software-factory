@@ -108,7 +108,8 @@ def test_anthropic_request_shape_and_result() -> None:
     assert params["fallbacks"] == "default" and params["betas"] == ["server-side-fallback-2026-07-01"]
     assert params["timeout"] == 30 and params["messages"] == [{"role": "user", "content": "task"}]
     assert "be precise" in params["system"] and '"goal"' in params["system"]
-    assert out.text == '{"goal": "g"}' and out.simulated is False and out.usage == {"input_tokens": 10, "output_tokens": 5}
+    assert out.text == '{"goal": "g"}' and out.simulated is False and out.usage == {"input_tokens": 10, "output_tokens": 5,
+                                                                                     "redactions": 0}
 
 
 def test_anthropic_refusal_and_truncation_are_errors() -> None:

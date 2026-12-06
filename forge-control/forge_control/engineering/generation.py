@@ -21,6 +21,7 @@ from typing import Any
 
 from forge_control.engineering.proposals import ProposalStore
 from forge_control.intelligence.access import BoundedSnapshotAccess
+from forge_control.intelligence.redaction import redact
 from forge_control.providers.base import CompletionRequest, LLMProvider, Message, ProviderError
 from forge_control.providers.structured import parse_structured
 
@@ -83,16 +84,21 @@ def placeholder_for(path: str, original: str | None, title: str, requirement_key
     return "".join(lines[:insert_at]) + line + "".join(lines[insert_at:])
 
 
-def _parse_edits(raw_edits: list[str]) -> list[dict[str, str]]:
-    edits = []
+def _parse_edits(raw_edits: list[str]) -> tuple[list[dict[str, str]], int]:
+    """Strictly parse edit objects; returns (valid edits, number of malformed or excess entries refused)."""
+    edits, refused = [], max(0, len(raw_edits) - 200)
     for raw in raw_edits[:200]:
         try:
             obj = json.loads(raw)
         except (TypeError, ValueError):
+            refused += 1
             continue
-        if isinstance(obj, dict) and all(isinstance(obj.get(k), str) for k in ("path", "search", "replace")):
+        if (isinstance(obj, dict) and set(obj) == {"path", "search", "replace"}
+                and all(isinstance(obj[k], str) for k in ("path", "search", "replace"))):
             edits.append({"path": obj["path"], "search": obj["search"], "replace": obj["replace"]})
-    return edits
+        else:
+            refused += 1
+    return edits, refused
 
 
 def build_ai_request(task: str, understanding: dict[str, Any], plan: dict[str, Any],
@@ -128,10 +134,14 @@ def generate(task: str, understanding: dict[str, Any], plan: dict[str, Any], acc
             completion = provider.complete(build_ai_request(task, understanding, plan, access))
             fields = parse_structured(completion.text, SCHEMA)
         except (ProviderError, ValueError) as exc:
-            ws.notes.append(f"AI provider output unusable ({type(exc).__name__}); placeholder used instead")
+            kind = getattr(exc, "kind", "invalid_output")
+            ws.notes.append(f"AI provider output unusable ({type(exc).__name__}: {kind}); placeholder used instead")
         else:
             per_file: dict[str, list[dict[str, str]]] = {}
-            for edit in _parse_edits(fields["edits"]):
+            parsed, refused = _parse_edits(fields["edits"])
+            if refused:
+                ws.notes.append(f"Refused {refused} malformed edit(s) from the AI provider")
+            for edit in parsed:
                 if edit["path"] not in changes:
                     ws.reject(edit["path"], "Edit targets a file outside the plan")
                     continue
@@ -165,6 +175,9 @@ def generate(task: str, understanding: dict[str, Any], plan: dict[str, Any], acc
                     if problem:
                         ws.reject(path, problem)
                         continue
+                if redact(new).count > (redact(access.read_raw(path) or "").count if change["change_type"] != "add" else 0):
+                    ws.reject(path, "Generated change introduces a credential-like value")
+                    continue
                 store.propose(path, change["change_type"], new, reason=change["reason"],
                               requirement_keys=change["requirement_keys"], unit_keys=change["unit_keys"])
             if ws.files:

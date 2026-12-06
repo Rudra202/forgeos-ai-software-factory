@@ -48,3 +48,6 @@ def test_platform_status_counts_only_the_callers_workspaces(user_a, user_b, sync
     assert mine["queues"]["runs"] == {} and theirs["queues"]["runs"] == {"running": 1}
     assert set(mine) == {"database", "workers", "queues", "github", "sandbox", "llm", "single_process"}
     assert "url" not in str(mine).lower() and "key" not in str(mine["github"]).lower()
+    llm = mine["llm"]
+    assert llm["provider"] == "mock" and llm["simulated"] is True and "patch_generation" in llm
+    assert "api_key" not in str(llm).lower() and "sk-" not in str(llm)

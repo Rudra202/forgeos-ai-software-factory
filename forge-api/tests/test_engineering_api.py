@@ -143,6 +143,7 @@ def test_tasks_are_blocked_without_a_snapshot_and_inputs_are_bounded(repo, user_
     res = user_a.post(f"{API}/engineering-tasks/{task['id']}/plans", json={})
     assert res.status_code == 409 and "snapshot" in res.json()["detail"]
     assert task["status"] == "draft"
+    assert user_a.get(f"{API}/engineering-tasks/{task['id']}").json()["snapshot_available"] is False
     for body in ({"title": "", "description": "x"}, {"title": "x" * 201, "description": "x"},
                  {"title": "x", "description": "y" * 10_001}, {"title": "x", "description": "y", "owner": "me"}):
         assert user_a.post(f"{API}/projects/{proj['id']}/engineering-tasks", json=body).status_code == 422
@@ -318,6 +319,55 @@ def test_restart_recovery_and_retry(repo, app, user_a, sync_engine) -> None:
     t = wait_idle(user_a, tid)
     assert t["current_plan_version"] == 2 and t["latest_job"]["attempts"] == 2
     assert user_a.post(f"{API}/engineering-tasks/{tid}/jobs/{t['latest_job']['id']}/retry").status_code == 409
+
+
+def test_retries_and_the_workspace_queue_are_bounded(repo, app, user_a, sync_engine) -> None:
+    _ws, proj, _snap, task = planned(user_a, "Bounded")
+    tid = task["id"]
+    assert user_a.get(f"{API}/engineering-tasks/{tid}").json()["snapshot_available"] is True
+    with sync_engine.begin() as c:  # a plan job that has already used every allowed attempt
+        c.execute(text("UPDATE engineering_jobs SET status='failed', error='boom', attempts=3 WHERE kind='plan'"))
+    t = user_a.get(f"{API}/engineering-tasks/{tid}").json()
+    res = user_a.post(f"{API}/engineering-tasks/{tid}/jobs/{t['latest_job']['id']}/retry")
+    assert res.status_code == 409 and "limit" in res.json()["detail"]
+    settings = app.state.settings
+    old = settings.engineering_max_active_jobs_per_workspace
+    worker = app.state.engineering_worker
+    worker.stop()
+    try:
+        object.__setattr__(settings, "engineering_max_active_jobs_per_workspace", 1)
+        with sync_engine.begin() as c:  # another task's job in the same workspace is already waiting
+            c.execute(text("UPDATE engineering_jobs SET status='queued' WHERE kind='plan'"))
+        other = user_a.post(f"{API}/projects/{proj['id']}/engineering-tasks", json=TASK).json()
+        res = user_a.post(f"{API}/engineering-tasks/{other['id']}/plans", json={})
+        assert res.status_code == 429 and "queued or running" in res.json()["detail"]
+    finally:
+        object.__setattr__(settings, "engineering_max_active_jobs_per_workspace", old)
+        with sync_engine.begin() as c:
+            c.execute(text("UPDATE engineering_jobs SET status='failed' WHERE status='queued'"))
+        worker.start()
+
+
+def test_job_claiming_is_fair_across_workspaces(repo, app, user_a, sync_engine) -> None:
+    _wa, _pa, _sa, task_a = planned(user_a, "Busy")
+    _wb, _pb, _sb, task_b = planned(user_a, "Quiet")
+    worker = app.state.engineering_worker
+    worker.stop()
+    try:
+        with sync_engine.begin() as c:  # workspace "Busy" was served just now, "Quiet" an hour ago
+            c.execute(text("UPDATE engineering_jobs SET started_at = now() WHERE task_id = :t"), {"t": task_a["id"]})
+            c.execute(text("UPDATE engineering_jobs SET started_at = now() - interval '1 hour' WHERE task_id = :t"),
+                      {"t": task_b["id"]})
+        job_a = user_a.post(f"{API}/engineering-tasks/{task_a['id']}/patches", json={"plan_version": 1}).json()
+        job_b = user_a.post(f"{API}/engineering-tasks/{task_b['id']}/patches", json={"plan_version": 1}).json()
+        first = worker._claim()
+        assert str(first) == job_b["id"]  # the queued-later job of the less recently served workspace goes first
+        worker.process(first)
+        second = worker._claim()
+        assert str(second) == job_a["id"] and worker._claim() is None
+        worker.process(second)
+    finally:
+        worker.start()
 
 
 def test_results_of_a_job_are_discarded_if_the_task_changed_meanwhile(repo, app, user_a, sync_engine) -> None:

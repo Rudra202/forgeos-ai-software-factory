@@ -76,6 +76,9 @@ async def platform_status(db: AsyncSession, user: User, app: FastAPI) -> dict[st
         "github": {"mode": st.github.selection.mode, "enabled": bool(st.github.enabled),
                    "simulated": bool(st.github.selection.simulated)},
         "sandbox": {"provider": caps.provider, "can_execute": caps.can_execute, "reason": caps.reason},
-        "llm": {"provider": st.provider_selection.active, "simulated": st.provider_selection.simulated},
+        "llm": {"provider": st.provider_selection.active, "requested": st.provider_selection.requested,
+                "simulated": st.provider_selection.simulated, "fallback_reason": st.provider_selection.fallback_reason,
+                "model": getattr(st.provider_selection.provider, "model", None),
+                "patch_generation": bool(st.settings.engineering_use_llm)},
         "single_process": True,
     }

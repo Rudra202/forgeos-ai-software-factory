@@ -76,7 +76,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # forge-control wiring (built once; registries are validated at construction).
     registries = build_default_registries()
     provider_selection = build_provider(settings.llm_provider, api_key=_secret(settings.llm_api_key),
-                                        model=settings.llm_model)
+                                        model=settings.llm_model, max_retries=settings.llm_max_retries,
+                                        max_output_tokens=settings.llm_max_output_tokens)
     decision_selection = build_decision_engine(
         settings.decision_engine, jev_base_url=settings.jev_base_url, jev_api_key=_secret(settings.jev_api_key),
         timeout_s=settings.decision_timeout_seconds,

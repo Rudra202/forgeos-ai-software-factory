@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     llm_provider: str = "mock"
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None
+    #: Bounded SDK retries (0-5) and the cap on output tokens per request; every request also has a timeout.
+    llm_max_retries: int = 2
+    llm_max_output_tokens: int = 16_000
 
     #: rules (default, deterministic) | mock | jev (adapter + rule fallback)
     decision_engine: str = "rules"
@@ -158,6 +161,10 @@ class Settings(BaseSettings):
     engineering_max_tasks_per_hour: int = 30
     engineering_max_requests_per_hour: int = 60
     engineering_workers: int = 1
+    #: Queued + running engineering jobs per workspace (bounded queue; keeps one workspace from starving others),
+    #: and total attempts per job (first run + manual retries).
+    engineering_max_active_jobs_per_workspace: int = 10
+    engineering_max_job_attempts: int = 3
     #: Ask the configured LLM provider for code edits. Off by default: patches are then clearly labelled
     #: placeholders. Repository text sent to a provider is secret-redacted and marked untrusted.
     engineering_use_llm: bool = False
@@ -219,7 +226,8 @@ class Settings(BaseSettings):
         "ingest_workers", "github_webhook_max_body_bytes", "intelligence_max_files_listed", "intelligence_max_files_read",
         "intelligence_max_file_bytes", "intelligence_max_total_bytes", "intelligence_max_requests_per_hour",
         "intelligence_explain_per_minute", "intelligence_workers", "engineering_max_tasks_per_hour",
-        "engineering_max_requests_per_hour", "engineering_workers", "execution_workers",
+        "engineering_max_requests_per_hour", "engineering_workers", "engineering_max_active_jobs_per_workspace",
+        "engineering_max_job_attempts", "execution_workers",
         "execution_max_active_per_project", "execution_max_active_per_workspace", "execution_max_running_per_workspace",
         "execution_max_requests_per_hour",
     )
@@ -227,6 +235,20 @@ class Settings(BaseSettings):
     def _positive(cls, value: int) -> int:
         if value < 1:
             raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("llm_max_retries")
+    @classmethod
+    def _llm_retries(cls, value: int) -> int:
+        if not 0 <= value <= 5:
+            raise ValueError("must be between 0 and 5")
+        return value
+
+    @field_validator("llm_max_output_tokens")
+    @classmethod
+    def _llm_tokens(cls, value: int) -> int:
+        if not 1 <= value <= 64_000:
+            raise ValueError("must be between 1 and 64000")
         return value
 
     @field_validator("max_run_retries", "max_running_runs_per_workspace", "snapshot_retention_keep",
