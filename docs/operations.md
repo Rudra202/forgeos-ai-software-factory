@@ -90,6 +90,9 @@ afterwards completes the run.
 | `FORGE_INTELLIGENCE_MAX_REQUESTS_PER_HOUR` / `FORGE_INTELLIGENCE_EXPLAIN_PER_MINUTE` | `20` / `60` | Analysis start/retry requests per user per hour (database-backed); file-explain requests per user per minute (in process) |
 | `FORGE_INTELLIGENCE_WORKERS` | `1` | Analysis worker threads in the API process |
 | `FORGE_INTELLIGENCE_USE_LLM` | `false` | Adds a labelled, unverified AI overview through the configured LLM provider (mock unless an API key is set) |
+| `FORGE_ENGINEERING_MAX_TASKS_PER_HOUR` / `FORGE_ENGINEERING_MAX_REQUESTS_PER_HOUR` | `30` / `60` | New engineering tasks, and plan/patch/review/revision/retry requests, per user per hour (database-backed) |
+| `FORGE_ENGINEERING_WORKERS` | `1` | Engineering job worker threads in the API process |
+| `FORGE_ENGINEERING_USE_LLM` | `false` | Ask the configured LLM provider for code edits; off = clearly labelled placeholder patches ([engineering-execution.md](engineering-execution.md)) |
 
 Every active-run quota applies to starting, retrying, and approving a step that resumes later steps: above any
 of them the API returns **429** with `Retry-After: 30` and names the quota. Approving the final step (which
@@ -134,7 +137,7 @@ and any fallback reason.
 | Agent or provider error | Step retried up to its `max_retries`, then the run is `failed` with the error | Fix the cause (e.g. provider key), then **Retry** |
 | Workflow definition changed since the run started | Retry or resume fails with "Workflow definition changed…" | Start a new run |
 | Run stuck `running` while the API is up | Shouldn't happen: worker exceptions mark the run `failed` | Restart the API; recovery marks it `failed`, then retry |
-| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0008 (head)`) |
+| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0009 (head)`) |
 
 Rejected and cancelled runs are human decisions and can't be retried; start a new run instead.
 
@@ -152,6 +155,9 @@ it. Queued, paused and finished runs are deleted with the project, along with th
 | Old snapshots taking space | Retention is off by default | Set `FORGE_SNAPSHOT_RETENTION_KEEP`, dry-run `scripts/snapshot_retention.py`, then `--apply --confirm-database forgeos` |
 | API stopped during a repository analysis | On startup the analysis becomes `failed` ("Interrupted"); earlier results are not mixed with new ones | An editor clicks **Retry** on the project's *Repository intelligence* card or the analysis page |
 | Analysis `failed` "Every analysis agent failed" | Each agent's error type is in the analysis stats | Retry; if it persists, report it (repository content never appears in errors) |
+| API stopped during an engineering job | On startup the job becomes `failed` ("Interrupted") and the task returns to its previous state; stored plans and patches are untouched | An editor clicks **Retry job** on the task page |
+| Engineering job failed "The task changed while this job ran" | The task was edited, re-planned or revised meanwhile; the job's results were discarded | Request the plan or patch again |
+| Approve refused (409) | Not the current versions, validation failed, or the patch is stale | Reload; re-run the review, or propose a new patch from a fresh plan |
 | Trying the flow locally without GitHub | `FORGE_GITHUB_PROVIDER=mock` plus a generated `FORGE_CREDENTIAL_ENCRYPTION_KEY` (see [github-integration.md](github-integration.md#generating-an-encryption-key)) | Everything is labelled simulated |
 
 ## Workflow run states

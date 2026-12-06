@@ -101,6 +101,7 @@ class BoundedSnapshotAccess:
         self._index: RepoIndex | None = None
         self._texts: dict[str, TextFile | None] = {}
         self._line_counts: dict[str, int] = {}
+        self._raw: dict[str, str] = {}
         #: Memo for analyzers (parsed manifests, symbol tables, import graph). Bounded by the read budget.
         self.cache: dict[str, Any] = {}
 
@@ -185,6 +186,31 @@ class BoundedSnapshotAccess:
         self._texts[key] = text
         self._line_counts[key] = lines
         return text
+
+    def read_raw(self, path: str) -> str | None:
+        """Exact, *unredacted* content of one whole stored file, for computing patches against it.
+
+        Only the patch machinery uses this (diffs must apply to the real bytes). Raw text must never be sent
+        to a model, written to findings, events or logs. Returns None for missing, binary, oversized (above
+        ``max_file_bytes``; a patch on truncated content would be wrong) or budget-exhausted files.
+        """
+        key = normalize_repo_path(path)
+        if key in self._raw:
+            return self._raw[key]
+        meta = self.meta(key)
+        if meta is None or meta.content_status != "stored" or meta.size > self.limits.max_file_bytes:
+            return None
+        if self.stats.files_read >= self.limits.max_files_read or self.stats.bytes_read + meta.size > self.limits.max_total_bytes:
+            self.stats.budget_exhausted = True
+            return None
+        try:
+            raw = self._reader.read_file(key, max_bytes=meta.size)
+        except (SnapshotFileNotFound, SnapshotFileUnavailable):
+            return None
+        self.stats.files_read += 1
+        self.stats.bytes_read += len(raw.encode("utf-8"))
+        self._raw[key] = raw
+        return raw
 
     # -- RepositorySnapshotReader / RepoReader compatibility -------------------------------------------
 

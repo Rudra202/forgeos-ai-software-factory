@@ -2,6 +2,19 @@
 
 from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.engineering import (
+    ApprovalRecord,
+    EngineeringJob,
+    EngineeringTask,
+    EngineeringTaskEvent,
+    ImplementationStep,
+    PatchFile,
+    PatchReviewFinding,
+    PatchValidationResult,
+    ProposedPatch,
+    TaskPlanVersion,
+    TaskRequirement,
+)
 from app.models.github import (
     GitHubConnection,
     GitHubInstallationToken,
@@ -18,6 +31,17 @@ from app.models.runs import TERMINAL_RUN_STATUSES, Approval, RunEvent, StepRun, 
 from app.models.tenancy import ROLE_RANK, Project, Workspace, WorkspaceMember
 
 __all__ = [
+    "ApprovalRecord",
+    "EngineeringJob",
+    "EngineeringTask",
+    "EngineeringTaskEvent",
+    "ImplementationStep",
+    "PatchFile",
+    "PatchReviewFinding",
+    "PatchValidationResult",
+    "ProposedPatch",
+    "TaskPlanVersion",
+    "TaskRequirement",
     "AnalysisEvidence",
     "AnalysisFinding",
     "RepositoryAnalysis",

@@ -152,6 +152,16 @@ class Settings(BaseSettings):
     #: Add an AI-written overview through the configured LLM provider. Off by default; never required.
     intelligence_use_llm: bool = False
 
+    # --- engineering execution (docs/engineering-execution.md) ------------------------------------------------
+    #: New engineering tasks per user per hour, and plan/patch/review/revision requests per user per hour
+    #: (both database-backed).
+    engineering_max_tasks_per_hour: int = 30
+    engineering_max_requests_per_hour: int = 60
+    engineering_workers: int = 1
+    #: Ask the configured LLM provider for code edits. Off by default: patches are then clearly labelled
+    #: placeholders. Repository text sent to a provider is secret-redacted and marked untrusted.
+    engineering_use_llm: bool = False
+
     # --- repository ingestion limits ------------------------------------------------------------------
     ingest_max_archive_bytes: int = 100 * 1024 * 1024
     ingest_max_total_bytes: int = 200 * 1024 * 1024
@@ -193,7 +203,8 @@ class Settings(BaseSettings):
         "ingest_max_total_bytes", "ingest_max_files", "ingest_max_file_bytes", "ingest_max_requests_per_hour",
         "ingest_workers", "github_webhook_max_body_bytes", "intelligence_max_files_listed", "intelligence_max_files_read",
         "intelligence_max_file_bytes", "intelligence_max_total_bytes", "intelligence_max_requests_per_hour",
-        "intelligence_explain_per_minute", "intelligence_workers",
+        "intelligence_explain_per_minute", "intelligence_workers", "engineering_max_tasks_per_hour",
+        "engineering_max_requests_per_hour", "engineering_workers",
     )
     @classmethod
     def _positive(cls, value: int) -> int:

@@ -128,6 +128,28 @@ forge-ui presents findings and links evidence to snapshot lines. The workflow ru
 [repository-intelligence.md](repository-intelligence.md), [agent-capabilities.md](agent-capabilities.md),
 [evidence-model.md](evidence-model.md), [security.md](security.md).
 
+## Engineering execution (Phase 6)
+
+`forge_control.engineering` turns a request into a plan and a proposed patch on the existing `WorkflowEngine`. It contains:
+- task understanding;
+- decomposition and the implementation planner;
+- the proposal store and diffs;
+- code review and static validation.
+
+It runs three workflows (`engineering_plan`, `engineering_patch`, `engineering_review`) with eight agents and least-privilege tools:
+- `repo_snapshot` (`repo:read`) for every step;
+- `proposal_store` (`patch:propose`) for the patch step only;
+- `proposal_reader` (`patch:read`) for review and validation.
+
+forge-api adds:
+- migration 0009 (tasks, jobs, plan versions, requirements, steps, patches, files, findings, validation, approvals, events);
+- the `EngineeringWorker`, which uses the same database-queue pattern and stores results all-or-nothing, discarding them if the task changed meanwhile;
+- membership-joined endpoints;
+- versioned human approvals.
+
+forge-ui adds the task pages. Patches are never applied and nothing is executed. Details are in
+[engineering-execution.md](engineering-execution.md) and [execution-security.md](execution-security.md).
+
 ## Boundary enforcement
 
 `scripts/check_boundaries.py` (run in tests and CI) statically rejects forbidden imports in

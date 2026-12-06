@@ -3,9 +3,13 @@
 A modular, multi-user AI software factory (POC). Developers register, get a personal workspace,
 create projects, invite teammates, and run multi-agent workflows with human approval checkpoints.
 Projects can link a GitHub repository and ingest read-only snapshots of it (Phase 4), then analyse a snapshot
-with six read-only intelligence agents whose findings link to exact source lines (Phase 5).
+with six read-only intelligence agents whose findings link to exact source lines (Phase 5), and turn a
+development task into a plan and a proposed patch for human review and approval (Phase 6).
 
-> **Status: Phase 5 — repository intelligence** (deterministic static analysis of stored snapshots by six
+> **Status: Phase 6 — controlled software engineering execution** (task understanding, versioned plans,
+> proposed patches as unified diffs, evidence-backed code review, static validation, and versioned human
+> approval; patches are never applied, repository code is never executed, sandbox execution is BLOCKED:
+> see [docs/engineering-execution.md](docs/engineering-execution.md)). Phase 5 — repository intelligence (deterministic static analysis of stored snapshots by six
 > agents with `repo:read` only; every finding is a fact, inference or unknown with verified path/line evidence;
 > secrets redacted, repository text treated as data, nothing executed; optional labelled AI overview: see
 > [docs/repository-intelligence.md](docs/repository-intelligence.md)). Phase 4 — GitHub integration and repository ingestion (read-only snapshots; tested with the
@@ -125,6 +129,7 @@ worker with a durable queue is future work.
 ## Docs
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- [Engineering execution](docs/engineering-execution.md) · [Task planning](docs/task-planning.md) · [Patch generation](docs/patch-generation.md) · [Code review](docs/code-review.md) · [Approval workflow](docs/approval-workflow.md) · [Execution security](docs/execution-security.md)
 - [Repository intelligence](docs/repository-intelligence.md) · [Agent capabilities](docs/agent-capabilities.md) · [Evidence model](docs/evidence-model.md) · [Intelligence security](docs/security.md)
 - [GitHub integration & repository ingestion](docs/github-integration.md): verification status, App setup checklist, local credentials, encryption key, webhooks, retention, relinking, API, data model, limits, troubleshooting
 - Phase 3 reports: [progress](PHASE3_PROGRESS.md) · [QA](PHASE3_QA_REPORT.md) · [blockers](PHASE3_BLOCKERS.md)

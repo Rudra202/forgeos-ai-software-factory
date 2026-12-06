@@ -6,9 +6,13 @@ def test_agent_registry_listing(user_a) -> None:
     keys = {a["key"] for a in agents}
     assert keys == {"project_manager", "architect", "developer", "tester", "reviewer", "security_auditor",
                     "repository_explorer", "architecture_analyst", "dependency_analyst", "code_understanding",
-                    "test_analyst", "documentation_analyst"}
+                    "test_analyst", "documentation_analyst", "task_understanding", "requirement_decomposition",
+                    "context_retrieval", "implementation_planner", "plan_reviewer", "patch_generator", "code_reviewer",
+                    "validation_planner"}
     explorer = next(a for a in agents if a["key"] == "repository_explorer")
     assert explorer["required_tools"] == ["repo_snapshot"]
+    patcher = next(a for a in agents if a["key"] == "patch_generator")
+    assert patcher["required_tools"] == ["proposal_store", "repo_snapshot"]
     sec = next(a for a in agents if a["key"] == "security_auditor")
     assert sec["name"] == "Security Auditor" and "security" in sec["capabilities"]
 

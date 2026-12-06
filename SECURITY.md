@@ -199,6 +199,34 @@ Full threat model and test mapping: [docs/security.md](docs/security.md).
 - **Traceability.** Every evidence path and line range is verified against the snapshot before storage.
   Unverifiable items are dropped and counted.
 
+## Phase 6 controls: engineering execution
+
+The full threat model and test mapping are in [docs/execution-security.md](docs/execution-security.md).
+
+- **Nothing is executed or applied.**
+  - Planning, patching, review and validation are static.
+  - Patches are stored proposals and are never written to a repository, working tree or GitHub.
+  - Sandbox and test execution report **BLOCKED**, because no validated isolation exists.
+  - The database refuses validation rows claiming code ran.
+- **Path policy.** Every proposed path is normalized and checked against the snapshot:
+  - no traversal, absolute, drive, backslash or control-character paths;
+  - no VCS, dependency or secret locations;
+  - no non-portable names;
+  - modify only stored files, and add only inside existing directories, so symlinked directories are unreachable.
+- **Untrusted inputs.**
+  - Requirements come only from the user's request.
+  - Model prompts keep a fixed system message, with redacted repository text in a delimited untrusted block.
+  - Model edits outside the plan, or not matching exactly once, are refused.
+- **Approvals.**
+  - Editor-only, and bound to a plan version, patch version and digest.
+  - Invalidated by any later change, and refused for stale or integrity-failed patches.
+  - No automatic pathway.
+- **Isolation and concurrency.**
+  - Membership-joined queries (404 for non-members).
+  - Optimistic versions; one active job per task.
+  - Job results are discarded if the task changed meanwhile.
+  - Per-user hourly request limits.
+
 ## Code execution
 
 - `DisabledRunner` (current default): executes nothing; results report `executed_code=false`.
