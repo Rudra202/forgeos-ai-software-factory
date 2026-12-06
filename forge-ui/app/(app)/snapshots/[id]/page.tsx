@@ -1,13 +1,15 @@
 'use client';
 
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useState } from 'react';
 
 import { Breadcrumbs, Button, Card, ErrorState, LoadingState } from '@/components/ui';
 import { githubApi } from '@/features/github/api';
 import { FileView, SimulatedBadge, SnapshotMetadata, TreeListing } from '@/features/github/components';
 import { projectsApi } from '@/features/projects/api';
-import { useApiData } from '@/hooks/useApiData';
-import { baseName, parentPath, pathSegments, shortSha } from '@/lib/github';
+import { useApiData, useMutation } from '@/hooks/useApiData';
+import { actionErrorMessage } from '@/lib/api';
+import { baseName, mergeTreePages, parentPath, pathSegments, shortSha, type SnapshotTree } from '@/lib/github';
 
 /** Read-only snapshot browser. Directory and open file live in the URL (?path=, ?file=) so views can be shared. */
 export default function SnapshotPage() {
@@ -23,6 +25,21 @@ export default function SnapshotPage() {
     [snapshot.status === 'ready' ? snapshot.data.project_id : null]);
   const tree = useApiData((signal) => (ready ? githubApi.tree(id, dir, signal) : Promise.resolve(null)), [id, dir, ready]);
   const file = useApiData((signal) => (ready && filePath ? githubApi.file(id, filePath, signal) : Promise.resolve(null)), [id, filePath, ready]);
+  // Further pages of the current directory ("Load more"); reset whenever the directory changes.
+  const [more, setMore] = useState<SnapshotTree | null>(null);
+  const [moreError, setMoreError] = useState<string>();
+  const { pending: loadingMore, run } = useMutation();
+  useEffect(() => {
+    setMore(null);
+    setMoreError(undefined);
+  }, [id, dir]);
+  const shownTree = tree.status === 'ready' && tree.data ? (more ?? tree.data) : null;
+  async function loadMore() {
+    if (!shownTree?.next_after) return;
+    const result = await run(() => githubApi.tree(id, dir, undefined, { after: shownTree.next_after }));
+    if (result.ok) setMore(mergeTreePages(shownTree, result.data));
+    else setMoreError(actionErrorMessage(result.error));
+  }
 
   const go = (next: { path?: string; file?: string | null }) => {
     const q = new URLSearchParams();
@@ -72,7 +89,10 @@ export default function SnapshotPage() {
               </nav>
               {tree.status === 'loading' && <LoadingState />}
               {tree.status === 'error' && <ErrorState message={tree.error.status === 404 ? 'Directory not found.' : tree.error.message} onRetry={tree.error.status === 404 ? undefined : tree.reload} />}
-              {tree.status === 'ready' && tree.data && <TreeListing tree={tree.data} onOpenDir={(p) => go({ path: p, file: null })} onOpenFile={(f) => go({ file: f })} />}
+              {shownTree && (
+                <TreeListing tree={shownTree} onOpenDir={(p) => go({ path: p, file: null })} onOpenFile={(f) => go({ file: f })} onLoadMore={loadMore} loadingMore={loadingMore} />
+              )}
+              {moreError && <ErrorState message={moreError} onRetry={loadMore} />}
             </Card>
           )}
           {ready && filePath && (

@@ -121,6 +121,6 @@ worker with a durable queue is future work.
 ## Docs
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
-- [GitHub integration & repository ingestion](docs/github-integration.md): App setup, encryption key, API, data model, limits, troubleshooting
+- [GitHub integration & repository ingestion](docs/github-integration.md): verification status, App setup checklist, local credentials, encryption key, webhooks, retention, relinking, API, data model, limits, troubleshooting
 - Phase 3 reports: [progress](PHASE3_PROGRESS.md) · [QA](PHASE3_QA_REPORT.md) · [blockers](PHASE3_BLOCKERS.md)
 - [CONTRIBUTING](CONTRIBUTING.md) · [SECURITY](SECURITY.md)

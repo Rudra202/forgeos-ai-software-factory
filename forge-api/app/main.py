@@ -158,7 +158,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.github = github_integration
     app.state.ingestion_worker = ingestion_worker
 
-    app.add_middleware(CSRFMiddleware, allowed_origins=settings.allowed_origins)
+    # The GitHub webhook is HMAC-authenticated and never reads the session cookie (see github_webhooks.py).
+    app.add_middleware(CSRFMiddleware, allowed_origins=settings.allowed_origins,
+                       exempt_post_paths=frozenset({f"{API_PREFIX}/github/webhook"}))
 
     @app.exception_handler(DomainError)
     async def _domain_error(_: Request, exc: DomainError) -> JSONResponse:

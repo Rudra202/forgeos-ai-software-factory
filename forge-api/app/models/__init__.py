@@ -6,8 +6,10 @@ from app.models.github import (
     GitHubConnection,
     GitHubInstallationToken,
     GitHubOAuthState,
+    GitHubWebhookDelivery,
     ProjectRepository,
     RepositorySnapshot,
+    SnapshotDirectory,
     SnapshotFile,
 )
 from app.models.identity import User, UserSession
@@ -23,8 +25,10 @@ __all__ = [
     "GitHubConnection",
     "GitHubInstallationToken",
     "GitHubOAuthState",
+    "GitHubWebhookDelivery",
     "ProjectRepository",
     "RepositorySnapshot",
+    "SnapshotDirectory",
     "SnapshotFile",
     "Project",
     "RunEvent",

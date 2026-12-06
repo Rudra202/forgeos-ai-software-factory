@@ -10,10 +10,11 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
+import json
+
 from fastapi import APIRouter, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
-from forge_control.repository import InvalidRepoPath, directory_listing, normalize_repo_path
-from forge_control.repository import SnapshotFile as SnapshotFileEntry
+from fastapi.responses import JSONResponse, RedirectResponse
+from forge_control.repository import InvalidRepoPath, normalize_repo_path
 
 from app.core.errors import Conflict, NotFound
 from app.models import GitHubConnection
@@ -26,6 +27,7 @@ from app.schemas.github import (
     LinkRepositoryIn,
     ProjectRepositoryOut,
     RepositoryOut,
+    RepositoryUpdateIn,
     RepositoryPageOut,
     SnapshotFileOut,
     SnapshotOut,
@@ -34,6 +36,7 @@ from app.schemas.github import (
 )
 from app.security.deps import DB, AppSettings, Client, CurrentUser, OptionalUser
 from app.services import github as service
+from app.services import github_webhooks as webhooks
 from app.services.github import CallbackFailed, GitHubIntegration
 
 router = APIRouter(tags=["github"])
@@ -51,6 +54,7 @@ def _wake(request: Request):
 def _snapshot_out(snapshot, linked, project_id) -> SnapshotOut:
     return SnapshotOut(
         id=snapshot.id, project_id=project_id, repository_full_name=f"{linked.owner}/{linked.name}",
+        repository_active=linked.unlinked_at is None, requested_by=snapshot.requested_by,
         branch=snapshot.branch, commit_sha=snapshot.commit_sha, status=snapshot.status, error=snapshot.error,
         attempts=snapshot.attempts, file_count=snapshot.file_count, stored_bytes=snapshot.stored_bytes,
         archive_bytes=snapshot.archive_bytes, skipped=dict(snapshot.skipped or {}), simulated=snapshot.simulated,
@@ -65,7 +69,7 @@ async def _repository_out(db, linked) -> ProjectRepositoryOut:
         connection_status=connection.status if connection else None, github_repository_id=linked.github_repository_id,
         owner=linked.owner, name=linked.name, full_name=f"{linked.owner}/{linked.name}",
         default_branch=linked.default_branch, private=linked.private, html_url=linked.html_url,
-        simulated=linked.simulated, created_at=linked.created_at,
+        simulated=linked.simulated, auto_ingest=linked.auto_ingest, created_at=linked.created_at,
     )
 
 
@@ -145,8 +149,21 @@ async def link_repository(project_id: uuid.UUID, body: LinkRepositoryIn, request
                           client: Client) -> ProjectRepositoryOut:
     linked = await service.link_repository(db, user, project_id, connection_id=body.connection_id,
                                            repository_id=body.repository_id, integration=_integration(request),
-                                           ip=client.ip)
+                                           ip=client.ip, replace=body.replace, auto_ingest=body.auto_ingest)
     return await _repository_out(db, linked)
+
+
+@router.patch("/projects/{project_id}/repository", response_model=ProjectRepositoryOut)
+async def update_repository(project_id: uuid.UUID, body: RepositoryUpdateIn, user: CurrentUser, db: DB,
+                            client: Client) -> ProjectRepositoryOut:
+    linked = await service.update_repository(db, user, project_id, auto_ingest=body.auto_ingest, ip=client.ip)
+    return await _repository_out(db, linked)
+
+
+@router.delete("/projects/{project_id}/repository", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_repository(project_id: uuid.UUID, user: CurrentUser, db: DB, client: Client) -> Response:
+    await service.unlink_repository(db, user, project_id, ip=client.ip)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/projects/{project_id}/repository/snapshots", response_model=SnapshotOut)
@@ -162,8 +179,7 @@ async def request_snapshot(project_id: uuid.UUID, body: SnapshotRequestIn, reque
 
 @router.get("/projects/{project_id}/repository/snapshots", response_model=list[SnapshotOut])
 async def list_snapshots(project_id: uuid.UUID, user: CurrentUser, db: DB) -> list[SnapshotOut]:
-    linked, snapshots = await service.list_snapshots(db, user, project_id)
-    return [_snapshot_out(s, linked, project_id) for s in snapshots]
+    return [_snapshot_out(snap, linked, project_id) for snap, linked in await service.list_snapshots(db, user, project_id)]
 
 
 # --- snapshots ------------------------------------------------------------------------------------
@@ -197,18 +213,21 @@ async def _completed(db, user, snapshot_id):
 
 
 @router.get("/snapshots/{snapshot_id}/tree", response_model=TreeOut)
-async def snapshot_tree(snapshot_id: uuid.UUID, user: CurrentUser, db: DB,
-                        path: Annotated[str, Query(max_length=1024)] = "") -> TreeOut:
+async def snapshot_tree(
+    snapshot_id: uuid.UUID, user: CurrentUser, db: DB,
+    path: Annotated[str, Query(max_length=1024)] = "",
+    after: Annotated[str | None, Query(max_length=1030, pattern=r"^[df]:.+$")] = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 500,
+) -> TreeOut:
+    """One page of a directory (subdirectories first, then files). Indexed lookups; never loads the whole tree."""
     await _completed(db, user, snapshot_id)
     base = _path(path, allow_root=True)
-    files = [SnapshotFileEntry(path=p, size=sz, sha256=h, content_status=cs)
-             for p, sz, h, cs in await repo.all_file_metadata(db, snapshot_id)]
-    listing = directory_listing(base, files)
-    if base and not listing.directories and not listing.files:
+    if not await repo.directory_exists(db, snapshot_id, base):
         raise NotFound("Directory not found")
-    return TreeOut(path=listing.path, directories=list(listing.directories),
+    directories, files, next_after = await repo.list_directory(db, snapshot_id, base, after=after, limit=limit)
+    return TreeOut(path=base, directories=directories, next_after=next_after,
                    files=[SnapshotFileOut(path=f.path, size=f.size, sha256=f.sha256, content_status=f.content_status)
-                          for f in listing.files])
+                          for f in files])
 
 
 @router.get("/snapshots/{snapshot_id}/files", response_model=list[SnapshotFileOut])
@@ -232,3 +251,37 @@ async def snapshot_file(snapshot_id: uuid.UUID, user: CurrentUser, db: DB,
         raise NotFound("File not found")
     return FileContentOut(path=row.path, size=row.size, sha256=row.sha256, content_status=row.content_status,
                           content=row.content)
+
+
+# --- webhooks ---------------------------------------------------------------------------------------
+
+@router.post("/github/webhook", include_in_schema=False)
+async def github_webhook(request: Request, db: DB, settings: AppSettings) -> JSONResponse:
+    """GitHub App webhook. Authenticated by HMAC signature only (no session; exempt from the CSRF check)."""
+    integration = _integration(request)
+    secret = settings.github_webhook_secret
+    if secret is None or not integration.enabled:
+        raise NotFound("Not found")
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > settings.github_webhook_max_body_bytes:
+        return JSONResponse({"detail": "Payload too large"}, status_code=413)
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > settings.github_webhook_max_body_bytes:
+            return JSONResponse({"detail": "Payload too large"}, status_code=413)
+    if not webhooks.verify_signature(secret.get_secret_value(), bytes(body), request.headers.get("x-hub-signature-256")):
+        return JSONResponse({"detail": "Invalid signature"}, status_code=401)
+    event = request.headers.get("x-github-event", "")
+    delivery = request.headers.get("x-github-delivery", "")
+    if not webhooks.EVENT_RE.match(event) or not webhooks.DELIVERY_RE.match(delivery):
+        return JSONResponse({"detail": "Missing or invalid GitHub headers"}, status_code=400)
+    try:
+        payload = json.loads(bytes(body))
+    except ValueError:
+        return JSONResponse({"detail": "Invalid JSON"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"detail": "Invalid payload"}, status_code=400)
+    processed, outcome = await webhooks.handle(db, event=event, delivery_id=delivery, payload=payload,
+                                               simulated=integration.selection.simulated, wake=_wake(request))
+    return JSONResponse({"status": outcome}, status_code=202 if processed else 200)

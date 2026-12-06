@@ -94,18 +94,39 @@ def _rate_limit(integration: GitHubIntegration, user: User) -> None:
         raise TooManyRequests("Too many GitHub requests. Try again shortly.", retry_after=wait)
 
 
+def _domain_error(exc: GitHubError) -> Exception:
+    """Map a GitHub error to a safe API error (generic messages; nothing from GitHub's response)."""
+    if isinstance(exc, GitHubRateLimited):
+        return TooManyRequests("GitHub rate limit reached. Try again later.", retry_after=exc.retry_after)
+    if isinstance(exc, GitHubNotFound):
+        return NotFound("Not found on GitHub, or not accessible to this GitHub connection")
+    if isinstance(exc, GitHubAuthError):
+        return Conflict("GitHub refused the request; the connection may need to be reconnected")
+    return UpstreamUnavailable("GitHub is unavailable. Try again later.")
+
+
 async def _call(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     """Run a blocking provider call off the event loop and map GitHub errors to safe API errors."""
     try:
         return await asyncio.to_thread(fn, *args, **kwargs)
-    except GitHubRateLimited as exc:
-        raise TooManyRequests("GitHub rate limit reached. Try again later.", retry_after=exc.retry_after) from None
-    except GitHubNotFound:
-        raise NotFound("Not found on GitHub, or not accessible to this GitHub connection") from None
-    except GitHubAuthError:
-        raise Conflict("GitHub refused the request; the connection may need to be reconnected") from None
-    except GitHubError:
-        raise UpstreamUnavailable("GitHub is unavailable. Try again later.") from None
+    except GitHubError as exc:
+        raise _domain_error(exc) from None
+
+
+async def _with_token(db: AsyncSession, integration: GitHubIntegration, connection: GitHubConnection,
+                      fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Call ``fn(token, ...)``. If GitHub rejects a cached token (401, e.g. revoked before expiry), drop it,
+    mint a fresh one and retry once; if minting then fails the connection is marked revoked (409)."""
+    token = await _token(db, integration, connection)
+    try:
+        return await asyncio.to_thread(fn, token, *args, **kwargs)
+    except GitHubAuthError as exc:
+        if exc.http_status != 401:
+            raise _domain_error(exc) from None
+    except GitHubError as exc:
+        raise _domain_error(exc) from None
+    await integration.tokens.forget(db, connection)  # type: ignore[union-attr]
+    return await _call(fn, await _token(db, integration, connection), *args, **kwargs)
 
 
 async def _token(db: AsyncSession, integration: GitHubIntegration, connection: GitHubConnection) -> str:
@@ -126,6 +147,10 @@ def status(integration: GitHubIntegration, settings: Settings) -> dict[str, Any]
     return {
         "mode": sel.mode, "enabled": integration.enabled, "simulated": sel.simulated, "reason": sel.reason,
         "permissions": dict(READ_ONLY_PERMISSIONS),
+        # Where the browser may be sent to authorize (GitHub.com or a GitHub Enterprise Server); None in
+        # mock mode, whose authorization URL is this server's own callback.
+        "authorize_origin": settings.github_web_url if sel.mode == "app" else None,
+        "webhooks_enabled": settings.github_webhook_secret is not None and integration.enabled,
         "limits": {"max_archive_bytes": settings.ingest_max_archive_bytes, "max_files": settings.ingest_max_files,
                    "max_file_bytes": settings.ingest_max_file_bytes, "max_total_bytes": settings.ingest_max_total_bytes,
                    "requests_per_minute": settings.github_requests_per_minute,
@@ -285,8 +310,8 @@ async def list_repositories(db: AsyncSession, user: User, workspace_id: uuid.UUI
     _require_enabled(integration)
     connection = await _connection(db, user, workspace_id, connection_id, "editor")
     _rate_limit(integration, user)
-    token = await _token(db, integration, connection)
-    return await _call(integration.selection.provider.list_repositories, token, page=page, per_page=per_page)  # type: ignore[union-attr]
+    return await _with_token(db, integration, connection, integration.selection.provider.list_repositories,  # type: ignore[union-attr]
+                             page=page, per_page=per_page)
 
 
 async def get_project_repository(db: AsyncSession, user: User, project_id: uuid.UUID) -> ProjectRepository | None:
@@ -295,7 +320,13 @@ async def get_project_repository(db: AsyncSession, user: User, project_id: uuid.
 
 
 async def link_repository(db: AsyncSession, user: User, project_id: uuid.UUID, *, connection_id: uuid.UUID,
-                          repository_id: int, integration: GitHubIntegration, ip: str | None) -> ProjectRepository:
+                          repository_id: int, integration: GitHubIntegration, ip: str | None, replace: bool = False,
+                          auto_ingest: bool | None = None) -> ProjectRepository:
+    """Link (or refresh) the project's repository; with ``replace`` swap in a different one.
+
+    Replacing soft-unlinks the current link (its snapshots stay as history) and is refused while that
+    repository is being ingested. Without ``replace`` a different repository is refused (409).
+    """
     _require_enabled(integration)
     access = await project_access(db, user, project_id, "editor")
     if access.project.status != "active":
@@ -306,31 +337,79 @@ async def link_repository(db: AsyncSession, user: User, project_id: uuid.UUID, *
         raise NotFound("GitHub connection not found")
     if connection.connection.status != "active":
         raise Conflict("This GitHub connection was disconnected; reconnect GitHub")
-    existing = await repo.get_project_repository(db, project_id)
-    if existing is not None and existing.github_repository_id != repository_id:
-        raise Conflict("This project already has a different repository linked")
+
+    def check_replace(existing: ProjectRepository | None) -> None:
+        if existing is not None and existing.github_repository_id != repository_id and not replace:
+            raise Conflict("This project already has a different repository linked; "
+                           "unlink it first or relink with replace=true")
+
+    check_replace(await repo.get_project_repository(db, project_id))
     _rate_limit(integration, user)
-    token = await _token(db, integration, connection.connection)
     # Proof of access: GitHub must return the repository for this installation's token.
-    gh_repo = await _call(integration.selection.provider.get_repository, token, repository_id)  # type: ignore[union-attr]
+    gh_repo = await _with_token(db, integration, connection.connection,
+                                integration.selection.provider.get_repository, repository_id)  # type: ignore[union-attr]
+    # Lock order project -> repository rows; re-read under the lock.
     await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
-    existing = await repo.get_project_repository(db, project_id)
+    existing = await repo.get_project_repository(db, project_id, lock=True)
+    check_replace(existing)
+    replaced: ProjectRepository | None = None
     if existing is not None and existing.github_repository_id != gh_repo.id:
-        raise Conflict("This project already has a different repository linked")
+        if await repo.active_ingestion(db, existing.id):
+            raise Conflict("The current repository is being ingested; wait for it to finish before relinking")
+        existing.unlinked_at, existing.unlinked_by = utcnow(), user.id
+        await db.flush()  # free the one-active-link slot before inserting the new link
+        replaced, existing = existing, None
     target = existing or ProjectRepository(project_id=project_id, linked_by=user.id, github_repository_id=gh_repo.id)
     target.connection_id = connection.connection.id
     target.owner, target.name = gh_repo.owner[:100], gh_repo.name[:100]
     target.default_branch, target.private = gh_repo.default_branch[:255], gh_repo.private
     target.html_url, target.simulated = gh_repo.html_url[:500], integration.selection.simulated
+    if auto_ingest is not None:
+        target.auto_ingest = auto_ingest
     if existing is None:
         db.add(target)
     await db.flush()
-    audit.record(db, "repository.link", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
-                 target_type="project", target_id=project_id,
-                 details={"repository": gh_repo.full_name, "repository_id": gh_repo.id, "relinked": existing is not None})
+    details: dict[str, Any] = {"repository": gh_repo.full_name, "repository_id": gh_repo.id,
+                               "refreshed": existing is not None, "auto_ingest": target.auto_ingest}
+    if replaced is not None:
+        details["replaced"] = f"{replaced.owner}/{replaced.name}"
+    audit.record(db, "repository.relink" if replaced is not None else "repository.link", actor_id=user.id, ip=ip,
+                 workspace_id=access.project.workspace_id, target_type="project", target_id=project_id, details=details)
     await db.commit()
     await db.refresh(target)
     return target
+
+
+async def unlink_repository(db: AsyncSession, user: User, project_id: uuid.UUID, *, ip: str | None) -> None:
+    """Soft-unlink the active repository. Its snapshots stay readable as history; nothing is deleted."""
+    access = await project_access(db, user, project_id, "editor")
+    await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
+    linked = await repo.get_project_repository(db, project_id, lock=True)
+    if linked is None:
+        raise NotFound("No repository is linked to this project")
+    if await repo.active_ingestion(db, linked.id):
+        raise Conflict("The repository is being ingested; wait for it to finish before unlinking")
+    linked.unlinked_at, linked.unlinked_by = utcnow(), user.id
+    audit.record(db, "repository.unlink", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
+                 target_type="project", target_id=project_id,
+                 details={"repository": f"{linked.owner}/{linked.name}", "repository_id": linked.github_repository_id})
+    await db.commit()
+
+
+async def update_repository(db: AsyncSession, user: User, project_id: uuid.UUID, *, auto_ingest: bool,
+                            ip: str | None) -> ProjectRepository:
+    access = await project_access(db, user, project_id, "editor")
+    linked = await repo.get_project_repository(db, project_id, lock=True)
+    if linked is None:
+        raise NotFound("No repository is linked to this project")
+    if auto_ingest and access.project.status != "active":
+        raise Conflict("Archived projects cannot enable automatic ingestion")
+    linked.auto_ingest = auto_ingest
+    audit.record(db, "repository.update", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
+                 target_type="project", target_id=project_id, details={"auto_ingest": auto_ingest})
+    await db.commit()
+    await db.refresh(linked)
+    return linked
 
 
 # --- snapshots ---------------------------------------------------------------------------------------
@@ -360,9 +439,9 @@ async def request_snapshot(db: AsyncSession, user: User, project_id: uuid.UUID, 
     if (wait := await attempt_limits.retry_after(db, **limit)) is not None:
         raise TooManyRequests("Too many snapshot requests. Try again later.", retry_after=wait)
     _rate_limit(integration, user)
-    token = await _token(db, integration, connection)
     use_branch = branch or linked.default_branch
-    sha = await _call(integration.selection.provider.resolve_branch, token, f"{linked.owner}/{linked.name}", use_branch)  # type: ignore[union-attr]
+    sha = await _with_token(db, integration, connection, integration.selection.provider.resolve_branch,  # type: ignore[union-attr]
+                            f"{linked.owner}/{linked.name}", use_branch)
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise UpstreamUnavailable("GitHub returned an unexpected commit id")
 
@@ -396,10 +475,10 @@ async def request_snapshot(db: AsyncSession, user: User, project_id: uuid.UUID, 
     return snapshot, True
 
 
-async def list_snapshots(db: AsyncSession, user: User, project_id: uuid.UUID) -> tuple[ProjectRepository | None, list]:
+async def list_snapshots(db: AsyncSession, user: User, project_id: uuid.UUID) -> list:
+    """(snapshot, repository row) pairs for every repository ever linked to the project, newest first."""
     await project_access(db, user, project_id)
-    linked = await repo.get_project_repository(db, project_id)
-    return linked, (await repo.list_snapshots(db, linked.id) if linked else [])
+    return await repo.list_snapshots(db, project_id)
 
 
 async def snapshot_access(db: AsyncSession, user: User, snapshot_id: uuid.UUID, minimum: str = "viewer",
@@ -422,6 +501,8 @@ async def retry_snapshot(db: AsyncSession, user: User, snapshot_id: uuid.UUID, *
     access = await snapshot_access(db, user, snapshot_id, "editor", lock=True)
     if access.snapshot.status != "failed":
         raise Conflict(f"Only failed snapshots can be retried (status: {access.snapshot.status})")
+    if access.repository.unlinked_at is not None:
+        raise Conflict("This snapshot belongs to a repository that is no longer linked; request a new snapshot")
     connection = await db.get(GitHubConnection, access.repository.connection_id) if access.repository.connection_id else None
     if connection is None or connection.status != "active":
         raise Conflict("The GitHub connection for this repository was disconnected; reconnect GitHub")

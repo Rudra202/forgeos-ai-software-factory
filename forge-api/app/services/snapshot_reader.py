@@ -17,13 +17,12 @@ from forge_control.repository import (
     SnapshotFileNotFound,
     SnapshotFileUnavailable,
     SnapshotInfo,
-    directory_listing,
     normalize_repo_path,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import ProjectRepository, RepositorySnapshot
+from app.models import ProjectRepository, RepositorySnapshot, SnapshotDirectory
 from app.models import SnapshotFile as SnapshotFileRow
 
 MAX_LIST = 10_000
@@ -66,8 +65,18 @@ class DbSnapshotReader:
         return [SnapshotFile(path=p, size=sz, sha256=h, content_status=cs) for p, sz, h, cs in rows]
 
     def list_dir(self, path: str = "") -> DirectoryListing:
+        """Immediate children only, via the (snapshot, parent) indexes: never loads the whole subtree."""
         base = normalize_repo_path(path, allow_root=True)
-        return directory_listing(base, self._metadata(base))
+        with self._maker() as s:
+            dirs = s.scalars(select(SnapshotDirectory.path).where(
+                SnapshotDirectory.snapshot_id == self._id, SnapshotDirectory.parent == base)
+                .order_by(SnapshotDirectory.path).limit(MAX_LIST)).all()
+            rows = s.execute(select(SnapshotFileRow.path, SnapshotFileRow.size, SnapshotFileRow.sha256,
+                                    SnapshotFileRow.content_status)
+                             .where(SnapshotFileRow.snapshot_id == self._id, SnapshotFileRow.parent == base)
+                             .order_by(SnapshotFileRow.path).limit(MAX_LIST)).all()
+        return DirectoryListing(path=base, directories=tuple(d.rpartition("/")[2] for d in dirs),
+                                files=tuple(SnapshotFile(path=p, size=sz, sha256=h, content_status=cs) for p, sz, h, cs in rows))
 
     def list_files(self, prefix: str = "", *, limit: int = 1000) -> list[SnapshotFile]:
         return self._metadata(normalize_repo_path(prefix, allow_root=True), min(limit, MAX_LIST))

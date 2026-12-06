@@ -107,6 +107,15 @@ class InstallationTokens:
         s.commit()
         return minted.token
 
+    async def forget(self, db: AsyncSession, connection: GitHubConnection) -> None:
+        """Drop the cached token (GitHub rejected it early, e.g. 401); the next ``get`` mints a fresh one."""
+        await db.execute(delete(GitHubInstallationToken).where(GitHubInstallationToken.connection_id == connection.id))
+        await db.commit()
+
+    def forget_sync(self, s: Session, connection_id: uuid.UUID) -> None:
+        s.execute(delete(GitHubInstallationToken).where(GitHubInstallationToken.connection_id == connection_id))
+        s.commit()
+
     async def discard(self, db: AsyncSession, connection: GitHubConnection) -> None:
         """Best-effort revoke at GitHub, then delete the cached ciphertext (used when disconnecting)."""
         row = await db.get(GitHubInstallationToken, connection.id)

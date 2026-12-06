@@ -24,12 +24,29 @@ from typing import Any
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.integrations.github import GitHubArchiveTooLarge, GitHubError, GitHubNotFound, GitHubProvider, GitHubRateLimited
-from app.models import ProjectRepository, RepositorySnapshot, SnapshotFile
+from app.integrations.github import (
+    GitHubArchiveTooLarge,
+    GitHubAuthError,
+    GitHubError,
+    GitHubNotFound,
+    GitHubProvider,
+    GitHubRateLimited,
+)
+from app.models import ProjectRepository, RepositorySnapshot, SnapshotDirectory, SnapshotFile
 from app.services.github_tokens import ConnectionRevoked, InstallationTokens
 from app.services.ingestion_archive import IngestionFailed, Limits, parse_archive
 
 log = logging.getLogger("forgeos.ingestion")
+
+def directory_rows(paths) -> set[str]:
+    """Every ancestor directory of the given file paths ("a/b/c.txt" -> {"a", "a/b"})."""
+    dirs: set[str] = set()
+    for path in paths:
+        parts = path.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            dirs.add("/".join(parts[:i]))
+    return dirs
+
 
 INTERRUPTED = "Interrupted: the API stopped during ingestion. Retry to ingest this commit again."
 _INSERT_BATCH = 500
@@ -131,6 +148,8 @@ class IngestionWorker:
             self._fail(snapshot_id, "GitHub rate limit reached; retry later")
         except GitHubNotFound:
             self._fail(snapshot_id, "The repository or commit is no longer accessible to this GitHub connection")
+        except GitHubAuthError:
+            self._fail(snapshot_id, "GitHub refused access during ingestion; reconnect GitHub, then retry")
         except GitHubError:
             self._fail(snapshot_id, "GitHub was unavailable during ingestion; retry later")
         except Exception as exc:  # noqa: BLE001 - never leave a snapshot stuck in 'ingesting'
@@ -149,22 +168,36 @@ class IngestionWorker:
             if connection_id is None:
                 raise ConnectionRevoked("The GitHub connection for this repository was removed; reconnect GitHub")
             token = self.tokens.get_sync(s, connection_id)
-        archive = self.provider.download_tarball(token, f"{owner}/{name}", sha, max_bytes=self.max_archive_bytes)
+        try:
+            archive = self.provider.download_tarball(token, f"{owner}/{name}", sha, max_bytes=self.max_archive_bytes)
+        except GitHubAuthError as exc:
+            if exc.http_status != 401:
+                raise
+            # Cached token rejected early (e.g. revoked): drop it, mint a fresh one, retry once.
+            with self.maker() as s:
+                self.tokens.forget_sync(s, connection_id)
+                token = self.tokens.get_sync(s, connection_id)
+            archive = self.provider.download_tarball(token, f"{owner}/{name}", sha, max_bytes=self.max_archive_bytes)
         del token
         result = parse_archive(archive, self.limits)
         rows: list[dict[str, Any]] = [
-            {"snapshot_id": snapshot_id, "path": f.path, "size": f.size, "sha256": f.sha256,
-             "content_status": f.content_status, "content": f.content}
+            {"snapshot_id": snapshot_id, "path": f.path, "parent": f.path.rpartition("/")[0], "size": f.size,
+             "sha256": f.sha256, "content_status": f.content_status, "content": f.content}
             for f in result.files
         ]
+        directories = sorted(directory_rows(f.path for f in result.files))
+        dir_rows = [{"snapshot_id": snapshot_id, "path": d, "parent": d.rpartition("/")[0]} for d in directories]
         with self.maker() as s:
             still_ours = s.scalar(select(RepositorySnapshot.status).where(RepositorySnapshot.id == snapshot_id)
                                   .with_for_update())
             if still_ours != "ingesting":
                 return
             s.execute(delete(SnapshotFile).where(SnapshotFile.snapshot_id == snapshot_id))
+            s.execute(delete(SnapshotDirectory).where(SnapshotDirectory.snapshot_id == snapshot_id))
             for i in range(0, len(rows), _INSERT_BATCH):
                 s.execute(insert(SnapshotFile), rows[i:i + _INSERT_BATCH])
+            for i in range(0, len(dir_rows), _INSERT_BATCH):
+                s.execute(insert(SnapshotDirectory), dir_rows[i:i + _INSERT_BATCH])
             s.execute(update(RepositorySnapshot).where(RepositorySnapshot.id == snapshot_id).values(
                 status="completed", error=None, finished_at=func.now(), file_count=len(rows),
                 stored_bytes=result.stored_bytes, archive_bytes=len(archive), skipped=dict(result.skipped)))
@@ -174,6 +207,7 @@ class IngestionWorker:
         try:
             with self.maker() as s:
                 s.execute(delete(SnapshotFile).where(SnapshotFile.snapshot_id == snapshot_id))
+                s.execute(delete(SnapshotDirectory).where(SnapshotDirectory.snapshot_id == snapshot_id))
                 s.execute(update(RepositorySnapshot).where(RepositorySnapshot.id == snapshot_id)
                           .values(status="failed", error=message[:1000], finished_at=func.now()))
                 s.commit()

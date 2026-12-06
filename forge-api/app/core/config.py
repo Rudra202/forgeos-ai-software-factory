@@ -125,6 +125,18 @@ class Settings(BaseSettings):
     github_state_ttl_seconds: int = 600
     github_http_timeout_seconds: float = 30.0
 
+    #: Webhook secret configured on the GitHub App. Unset = the webhook endpoint is disabled (404).
+    github_webhook_secret: SecretStr | None = None
+    #: Largest webhook body accepted (GitHub caps payloads at 25 MB; push payloads are usually small).
+    github_webhook_max_body_bytes: int = 5 * 1024 * 1024
+
+    # --- snapshot retention (see docs/github-integration.md#snapshot-retention) -----------------------
+    #: Completed/failed snapshots kept per repository link, newest first. 0 (default) = retention disabled:
+    #: nothing is ever deleted automatically.
+    snapshot_retention_keep: int = 0
+    #: Snapshots younger than this are never deleted, whatever ``snapshot_retention_keep`` says.
+    snapshot_retention_min_age_days: int = 30
+
     # --- repository ingestion limits ------------------------------------------------------------------
     ingest_max_archive_bytes: int = 100 * 1024 * 1024
     ingest_max_total_bytes: int = 200 * 1024 * 1024
@@ -164,7 +176,7 @@ class Settings(BaseSettings):
         "max_active_runs_per_workspace", "max_active_runs_per_user", "max_active_runs_global",
         "max_events_per_run", "github_requests_per_minute", "github_state_ttl_seconds", "ingest_max_archive_bytes",
         "ingest_max_total_bytes", "ingest_max_files", "ingest_max_file_bytes", "ingest_max_requests_per_hour",
-        "ingest_workers",
+        "ingest_workers", "github_webhook_max_body_bytes",
     )
     @classmethod
     def _positive(cls, value: int) -> int:
@@ -172,7 +184,8 @@ class Settings(BaseSettings):
             raise ValueError("must be at least 1")
         return value
 
-    @field_validator("max_run_retries", "max_running_runs_per_workspace")
+    @field_validator("max_run_retries", "max_running_runs_per_workspace", "snapshot_retention_keep",
+                     "snapshot_retention_min_age_days")
     @classmethod
     def _non_negative(cls, value: int) -> int:
         if value < 0:
@@ -210,6 +223,8 @@ class Settings(BaseSettings):
                     problems.append(f"FORGE_{name.upper()} must be set for the GitHub App provider")
             if self.github_private_key is None and self.github_private_key_path is None:
                 problems.append("FORGE_GITHUB_PRIVATE_KEY or FORGE_GITHUB_PRIVATE_KEY_PATH must be set")
+        if self.github_webhook_secret is not None and len(self.github_webhook_secret.get_secret_value()) < 20:
+            problems.append("FORGE_GITHUB_WEBHOOK_SECRET must be at least 20 characters (use a random value)")
         return problems
 
     @property

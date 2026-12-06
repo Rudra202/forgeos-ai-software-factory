@@ -7,6 +7,7 @@ import {
   canUseRepository,
   formatBytes,
   isSafeAuthorizeUrl,
+  mergeTreePages,
   parentPath,
   pathSegments,
   shortSha,
@@ -145,5 +146,46 @@ describe('githubApi', () => {
   it('surfaces API errors such as 409 for a revoked connection', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ detail: 'This GitHub connection was disconnected; reconnect GitHub' }, 409)));
     await expect(githubApi.requestSnapshot('p1')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('reconnect') });
+  });
+});
+
+describe('Phase 4.2 helpers', () => {
+  it('follows only the authorization origin the server reports (GitHub Enterprise Server)', () => {
+    const ghes = 'https://ghe.corp.example';
+    expect(isSafeAuthorizeUrl('https://ghe.corp.example/apps/forgeos/installations/new?state=x', ORIGIN, ghes)).toBe(true);
+    expect(isSafeAuthorizeUrl('https://github.com/apps/forgeos/installations/new', ORIGIN, ghes)).toBe(false);
+    expect(isSafeAuthorizeUrl('http://ghe.corp.example/apps/x', ORIGIN, ghes)).toBe(false);
+    expect(isSafeAuthorizeUrl('https://ghe.corp.example.evil.example/apps/x', ORIGIN, ghes)).toBe(false);
+    expect(isSafeAuthorizeUrl('https://ghe.corp.example/apps/x', ORIGIN, 'http://ghe.corp.example')).toBe(false);
+    expect(isSafeAuthorizeUrl('https://github.com/apps/x', ORIGIN, 'https://github.com')).toBe(true);
+    expect(isSafeAuthorizeUrl('https://api.github.com/apps/x', ORIGIN)).toBe(false); // github.com only by default
+    expect(isSafeAuthorizeUrl('/api/v1/github/callback?code=mock', ORIGIN, null)).toBe(true);
+  });
+
+  it('merges tree pages in order and keeps the latest cursor', () => {
+    const first = { path: 'src', directories: ['a'], files: [], next_after: 'd:src/a' };
+    const second = { path: 'src', directories: ['b'], files: [{ path: 'src/x.py', size: 1, sha256: 'h', content_status: 'stored' as const }], next_after: null };
+    expect(mergeTreePages(first, second)).toEqual({ path: 'src', directories: ['a', 'b'], files: second.files, next_after: null });
+  });
+});
+
+describe('githubApi (Phase 4.2)', () => {
+  it('relinks with replace, toggles auto-ingest, unlinks and pages the tree', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string, init: { method: string }) =>
+      init.method === 'DELETE' ? new Response(null, { status: 204 }) : jsonResponse({}));
+    vi.stubGlobal('fetch', fetchMock);
+    await githubApi.linkRepository('p1', { connection_id: 'c1', repository_id: 2, replace: true });
+    await githubApi.updateRepository('p1', { auto_ingest: true });
+    await githubApi.unlinkRepository('p1');
+    await githubApi.tree('s1', '', undefined, { after: 'f:a.txt', limit: 100 });
+    await githubApi.tree('s1');
+    const calls = fetchMock.mock.calls.map(([url, init]) => [url, init.method, init.headers['X-Forge-Request'], init.body]);
+    expect(calls).toEqual([
+      ['/api/v1/projects/p1/repository', 'PUT', '1', JSON.stringify({ connection_id: 'c1', repository_id: 2, replace: true })],
+      ['/api/v1/projects/p1/repository', 'PATCH', '1', JSON.stringify({ auto_ingest: true })],
+      ['/api/v1/projects/p1/repository', 'DELETE', '1', undefined],
+      ['/api/v1/snapshots/s1/tree?after=f%3Aa.txt&limit=100', 'GET', undefined, undefined],
+      ['/api/v1/snapshots/s1/tree', 'GET', undefined, undefined],
+    ]);
   });
 });

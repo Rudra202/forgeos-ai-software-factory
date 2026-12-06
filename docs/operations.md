@@ -84,6 +84,8 @@ afterwards completes the run.
 | `FORGE_MAX_EVENTS_PER_RUN` | `5000` | Events kept per run across retries; lifecycle events are always kept |
 | `FORGE_GITHUB_PROVIDER` | `disabled` | `disabled`, `mock` (labelled fixtures; never in production) or `app`. All GitHub and ingestion settings: [github-integration.md](github-integration.md#configuration) |
 | `FORGE_CREDENTIAL_ENCRYPTION_KEY` | unset | Required whenever GitHub is enabled (any environment); `<key id>:<base64url 32 bytes>`; keep it in a secret manager, never in git |
+| `FORGE_GITHUB_WEBHOOK_SECRET` | unset | Enables signed push/installation webhooks ([github-integration.md](github-integration.md#webhooks-phase-42-optional)) |
+| `FORGE_SNAPSHOT_RETENTION_KEEP` / `FORGE_SNAPSHOT_RETENTION_MIN_AGE_DAYS` | `0` / `30` | Snapshot retention (0 = disabled); applied only by `scripts/snapshot_retention.py` |
 
 Every active-run quota applies to starting, retrying, and approving a step that resumes later steps: above any
 of them the API returns **429** with `Retry-After: 30` and names the quota. Approving the final step (which
@@ -128,7 +130,7 @@ and any fallback reason.
 | Agent or provider error | Step retried up to its `max_retries`, then the run is `failed` with the error | Fix the cause (e.g. provider key), then **Retry** |
 | Workflow definition changed since the run started | Retry or resume fails with "Workflow definition changed…" | Start a new run |
 | Run stuck `running` while the API is up | Shouldn't happen: worker exceptions mark the run `failed` | Restart the API; recovery marks it `failed`, then retry |
-| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0006 (head)`) |
+| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0007 (head)`) |
 
 Rejected and cancelled runs are human decisions and can't be retried; start a new run instead.
 
@@ -142,6 +144,8 @@ it. Queued, paused and finished runs are deleted with the project, along with th
 | Snapshot `failed` | The error names the reason (unsafe path, limits, malformed archive, GitHub unavailable/rate limit, revoked connection) | Fix the cause or raise the limit, then retry |
 | 409 "reconnect GitHub" | Connection disconnected, or GitHub no longer authorizes the installation | A workspace owner reconnects GitHub (same installation → same connection) |
 | Encryption key lost or rotated away | Cached installation tokens can't be decrypted | Nothing: they are ignored and re-minted. Configure a valid key and restart |
+| Checking real GitHub App settings | `python -m uv run python scripts/github_readiness.py` (offline; prints only present/missing) | Fix what it lists |
+| Old snapshots taking space | Retention is off by default | Set `FORGE_SNAPSHOT_RETENTION_KEEP`, dry-run `scripts/snapshot_retention.py`, then `--apply --confirm-database forgeos` |
 | Trying the flow locally without GitHub | `FORGE_GITHUB_PROVIDER=mock` plus a generated `FORGE_CREDENTIAL_ENCRYPTION_KEY` (see [github-integration.md](github-integration.md#generating-an-encryption-key)) | Everything is labelled simulated |
 
 ## Workflow run states

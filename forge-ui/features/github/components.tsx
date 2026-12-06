@@ -129,7 +129,8 @@ export function LinkedRepositorySummary({ repo }: { repo: ProjectRepository }) {
         <SimulatedBadge simulated={repo.simulated} />
       </div>
       <p className="text-xs text-zinc-500">
-        Default branch <code>{repo.default_branch}</code> · linked <time dateTime={repo.created_at}>{formatDate(repo.created_at)}</time>
+        Default branch <code>{repo.default_branch}</code> · linked <time dateTime={repo.created_at}>{formatDate(repo.created_at)}</time> ·
+        automatic ingestion on push {repo.auto_ingest ? 'on' : 'off'}
       </p>
       {repo.connection_status !== 'active' && (
         <p role="status" className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-200">
@@ -169,6 +170,8 @@ export function SnapshotList({
               </span>
             )}
             <SimulatedBadge simulated={s.simulated} />
+            {!s.repository_active && <Badge>Previous repository: {s.repository_full_name}</Badge>}
+            {s.requested_by === null && <Badge tone="indigo">Push webhook</Badge>}
             <span className="text-xs text-zinc-500">
               <time dateTime={s.created_at}>{formatDate(s.created_at)}</time>
               {s.status === 'completed' && ` · ${s.file_count} files · ${formatBytes(s.stored_bytes)}`}
@@ -177,7 +180,7 @@ export function SnapshotList({
           {s.status === 'failed' && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-red-700 dark:text-red-300">{s.error ?? 'Ingestion failed.'}</span>
-              {canRetry && (
+              {canRetry && s.repository_active && (
                 <Button variant="secondary" pending={pendingId === s.id} onClick={() => onRetry(s)}>
                   Retry ingestion
                 </Button>
@@ -213,10 +216,23 @@ export function SnapshotMetadata({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-export function TreeListing({ tree, onOpenDir, onOpenFile }: { tree: SnapshotTree; onOpenDir: (path: string) => void; onOpenFile: (path: string) => void }) {
+export function TreeListing({
+  tree,
+  onOpenDir,
+  onOpenFile,
+  onLoadMore,
+  loadingMore = false,
+}: {
+  tree: SnapshotTree;
+  onOpenDir: (path: string) => void;
+  onOpenFile: (path: string) => void;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+}) {
   const prefix = tree.path ? `${tree.path}/` : '';
   if (tree.directories.length === 0 && tree.files.length === 0) return <EmptyState title="Empty directory" />;
   return (
+    <>
     <ul className="flex flex-col text-sm" aria-label={`Contents of ${tree.path || 'repository root'}`}>
       {tree.directories.map((d) => (
         <li key={`d:${d}`}>
@@ -238,6 +254,12 @@ export function TreeListing({ tree, onOpenDir, onOpenFile }: { tree: SnapshotTre
         </li>
       ))}
     </ul>
+    {tree.next_after && onLoadMore && (
+      <Button variant="ghost" className="mt-2" pending={loadingMore} onClick={onLoadMore}>
+        Load more
+      </Button>
+    )}
+    </>
   );
 }
 
@@ -285,7 +307,8 @@ export function GitHubConnectionsCard({ workspaceId, role }: { workspaceId: stri
     setError(undefined);
     const result = await run(() => githubApi.startConnect(workspaceId));
     if (!result.ok) return setError(actionErrorMessage(result.error));
-    if (!isSafeAuthorizeUrl(result.data.authorize_url, window.location.origin)) return setError('Unexpected authorization address; not following it.');
+    const authorizeOrigin = status.status === 'ready' ? status.data.authorize_origin : undefined;
+    if (!isSafeAuthorizeUrl(result.data.authorize_url, window.location.origin, authorizeOrigin)) return setError('Unexpected authorization address; not following it.');
     window.location.assign(result.data.authorize_url);
   }
 
@@ -329,7 +352,20 @@ export function GitHubConnectionsCard({ workspaceId, role }: { workspaceId: stri
   );
 }
 
-function RepositoryPicker({ workspaceId, projectId, onLinked }: { workspaceId: string; projectId: string; onLinked: () => void }) {
+function RepositoryPicker({
+  workspaceId,
+  projectId,
+  onLinked,
+  replacing,
+  onCancel,
+}: {
+  workspaceId: string;
+  projectId: string;
+  onLinked: () => void;
+  /** Full name of the repository being replaced (relink); undefined for a first link. */
+  replacing?: string;
+  onCancel?: () => void;
+}) {
   const connections = useApiData((signal) => githubApi.connections(workspaceId, signal), [workspaceId]);
   const active = connections.status === 'ready' ? connections.data.filter((c) => c.status === 'active') : [];
   const [connectionId, setConnectionId] = useState<string>();
@@ -346,9 +382,12 @@ function RepositoryPicker({ workspaceId, projectId, onLinked }: { workspaceId: s
   async function link() {
     if (!chosen || selected === undefined) return;
     const repo = repos.status === 'ready' ? repos.data?.repositories.find((r) => r.id === selected) : undefined;
-    if (!window.confirm(`Link ${repo?.full_name ?? 'this repository'} to this project? A project's repository cannot be changed later in this version.`)) return;
+    const question = replacing
+      ? `Replace ${replacing} with ${repo?.full_name ?? 'this repository'}? Snapshots of ${replacing} stay available as history.`
+      : `Link ${repo?.full_name ?? 'this repository'} to this project?`;
+    if (!window.confirm(question)) return;
     setError(undefined);
-    const result = await run(() => githubApi.linkRepository(projectId, { connection_id: chosen, repository_id: selected }));
+    const result = await run(() => githubApi.linkRepository(projectId, { connection_id: chosen, repository_id: selected, ...(replacing ? { replace: true } : {}) }));
     if (result.ok) onLinked();
     else setError(actionErrorMessage(result.error));
   }
@@ -387,9 +426,53 @@ function RepositoryPicker({ workspaceId, projectId, onLinked }: { workspaceId: s
         </>
       )}
       <FormError message={error} />
-      <Button onClick={link} pending={pending} disabled={selected === undefined}>
-        Link repository
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={link} pending={pending} disabled={selected === undefined}>
+          {replacing ? 'Replace repository' : 'Link repository'}
+        </Button>
+        {onCancel && (
+          <Button variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Editor controls for a linked repository: automatic ingestion, change (relink) and unlink. */
+export function RepositoryManagement({
+  repo,
+  webhooksEnabled,
+  pending,
+  onToggleAutoIngest,
+  onChange,
+  onUnlink,
+}: {
+  repo: ProjectRepository;
+  webhooksEnabled: boolean;
+  pending: boolean;
+  onToggleAutoIngest: (enabled: boolean) => void;
+  onChange: () => void;
+  onUnlink: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-zinc-200 p-3 text-sm dark:border-zinc-800">
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={repo.auto_ingest} disabled={pending} onChange={(e) => onToggleAutoIngest(e.target.checked)} />
+        Ingest automatically on push to <code>{repo.default_branch}</code>
+      </label>
+      {!webhooksEnabled && (
+        <p className="text-xs text-zinc-500">Push webhooks are not configured on this server, so this setting has no effect until they are.</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" disabled={pending} onClick={onChange}>
+          Change repository
+        </Button>
+        <Button variant="ghost" disabled={pending} onClick={onUnlink}>
+          Unlink
+        </Button>
+      </div>
     </div>
   );
 }
@@ -404,7 +487,26 @@ export function ProjectRepositoryCard({ projectId, workspaceId, role, projectSta
   const [pendingId, setPendingId] = useState<string>();
   const [branch, setBranch] = useState('');
   const [error, setError] = useState<string>();
+  const [changing, setChanging] = useState(false);
   const canUse = canUseRepository(role, projectStatus);
+
+  async function toggleAutoIngest(enabled: boolean) {
+    setError(undefined);
+    const result = await run(() => githubApi.updateRepository(projectId, { auto_ingest: enabled }));
+    if (result.ok) linked.reload();
+    else setError(actionErrorMessage(result.error));
+  }
+
+  async function unlink() {
+    const current = linked.status === 'ready' ? linked.data : null;
+    if (!current || !window.confirm(`Unlink ${current.full_name}? Its snapshots stay available as history; nothing is deleted.`)) return;
+    setError(undefined);
+    const result = await run(() => githubApi.unlinkRepository(projectId));
+    if (result.ok) {
+      linked.reload();
+      snapshots.reload();
+    } else setError(actionErrorMessage(result.error));
+  }
 
   async function ingest() {
     setError(undefined);
@@ -433,11 +535,40 @@ export function ProjectRepositoryCard({ projectId, workspaceId, role, projectSta
             {status.status === 'ready' && !status.data.enabled && <GitHubDisabledNotice status={status.data} />}
             {enabled && !canUse && <EmptyState title="No repository linked">An editor can link a GitHub repository to this project.</EmptyState>}
             {enabled && canUse && <RepositoryPicker workspaceId={workspaceId} projectId={projectId} onLinked={() => { linked.reload(); snapshots.reload(); }} />}
+            {snapshots.status === 'ready' && snapshots.data.length > 0 && (
+              <div>
+                <h3 className="mb-1 text-sm font-medium">Earlier snapshots</h3>
+                <SnapshotList snapshots={snapshots.data} canRetry={false} onRetry={() => {}} />
+              </div>
+            )}
           </>
+        )}
+        {linked.status === 'ready' && linked.data && changing && enabled && canUse && (
+          <RepositoryPicker
+            workspaceId={workspaceId}
+            projectId={projectId}
+            replacing={linked.data.full_name}
+            onCancel={() => setChanging(false)}
+            onLinked={() => {
+              setChanging(false);
+              linked.reload();
+              snapshots.reload();
+            }}
+          />
         )}
         {linked.status === 'ready' && linked.data && (
           <>
             <LinkedRepositorySummary repo={linked.data} />
+            {canUse && enabled && !changing && (
+              <RepositoryManagement
+                repo={linked.data}
+                webhooksEnabled={status.status === 'ready' && Boolean(status.data.webhooks_enabled)}
+                pending={pending}
+                onToggleAutoIngest={toggleAutoIngest}
+                onChange={() => setChanging(true)}
+                onUnlink={unlink}
+              />
+            )}
             {canUse && enabled && linked.data.connection_status === 'active' && (
               <div className="flex flex-wrap items-end gap-2">
                 <div className="min-w-48 flex-1">

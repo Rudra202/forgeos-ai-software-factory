@@ -21,6 +21,7 @@ PHASE2_TABLES = {"users", "user_sessions", "workspaces", "workspace_members", "p
 PHASE3_TABLES = {"workflow_runs", "step_runs", "run_events", "approvals"}
 PHASE4_TABLES = {"github_oauth_states", "github_connections", "github_installation_tokens", "project_repositories",
                  "repository_snapshots", "snapshot_files"}
+PHASE42_TABLES = {"snapshot_directories", "github_webhook_deliveries"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
 #: Composite indexes added by 0004 (run-history paging, event polling).
@@ -83,13 +84,13 @@ def _scalar(url: str, sql: str, **params):
         engine.dispose()
 
 
-def test_0006_is_additive_and_downgrade_keeps_existing_data(test_db_url: str) -> None:
+def test_0006_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, clean_db) -> None:
     cfg = _config(test_db_url)
     marker = "migration-0006-marker@example.com"
     try:
         _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
                              "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
-        assert PHASE4_TABLES <= _tables(test_db_url)
+        assert PHASE4_TABLES | PHASE42_TABLES <= _tables(test_db_url)
         command.downgrade(cfg, "0005")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES  # exactly the Phase 4 tables removed
         assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
@@ -101,7 +102,7 @@ def test_0006_is_additive_and_downgrade_keeps_existing_data(test_db_url: str) ->
         _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)
 
 
-def test_every_revision_downgrades_and_upgrades(test_db_url: str) -> None:
+def test_every_revision_downgrades_and_upgrades(test_db_url: str, clean_db) -> None:
     cfg = _config(test_db_url)
     try:
         assert _rev4_indexes(test_db_url) == REV4_INDEXES
@@ -118,7 +119,73 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str) -> None:
         command.upgrade(cfg, "0002")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
-        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES
+        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES
         assert _rev3_columns(test_db_url) == REV3_COLUMNS and _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests
+
+
+def _exec(url: str, sql: str) -> None:
+    engine = create_engine(url, poolclass=pool.NullPool)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(sql))
+    finally:
+        engine.dispose()
+
+
+def _seed_0006_snapshot(url: str) -> None:
+    """Rows shaped like 0006 data: one project, one linked repository, one snapshot with nested files."""
+    for sql in (
+        "INSERT INTO users (id, email, display_name, password_hash) VALUES ('00000000-0000-0000-0000-000000000001', "
+        "'mig7@example.com', 'M', 'x')",
+        "INSERT INTO workspaces (id, name, owner_id) VALUES ('00000000-0000-0000-0000-000000000002', 'W', "
+        "'00000000-0000-0000-0000-000000000001')",
+        "INSERT INTO projects (id, workspace_id, name) VALUES ('00000000-0000-0000-0000-000000000003', "
+        "'00000000-0000-0000-0000-000000000002', 'P')",
+        "INSERT INTO project_repositories (id, project_id, github_repository_id, owner, name, default_branch, private, "
+        "html_url) VALUES ('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000003', 1, 'o', 'r', "
+        "'main', false, '')",
+        "INSERT INTO repository_snapshots (id, project_repository_id, branch, commit_sha, status) VALUES "
+        "('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000004', 'main', repeat('a', 40), 'completed')",
+        "INSERT INTO snapshot_files (snapshot_id, path, size, sha256, content_status) VALUES "
+        "('00000000-0000-0000-0000-000000000005', 'README.md', 1, repeat('0', 64), 'stored'), "
+        "('00000000-0000-0000-0000-000000000005', 'a/b/c.txt', 1, repeat('0', 64), 'stored'), "
+        "('00000000-0000-0000-0000-000000000005', 'a/d.txt', 1, repeat('0', 64), 'stored')",
+    ):
+        _exec(url, sql)
+
+
+def test_0007_backfills_parents_and_directories(test_db_url: str, clean_db) -> None:
+    cfg = _config(test_db_url)
+    try:
+        command.downgrade(cfg, "0006")
+        _seed_0006_snapshot(test_db_url)
+        command.upgrade(cfg, "0007")
+        engine = create_engine(test_db_url, poolclass=pool.NullPool)
+        try:
+            with engine.connect() as conn:
+                parents = dict(conn.execute(text("SELECT path, parent FROM snapshot_files")).all())
+                dirs = dict(conn.execute(text("SELECT path, parent FROM snapshot_directories")).all())
+        finally:
+            engine.dispose()
+        assert parents == {"README.md": "", "a/b/c.txt": "a/b", "a/d.txt": "a"}
+        assert dirs == {"a": "", "a/b": "a"}
+    finally:
+        command.upgrade(cfg, "head")
+
+
+def test_0007_downgrade_refuses_to_destroy_link_history(test_db_url: str, clean_db) -> None:
+    cfg = _config(test_db_url)
+    try:
+        _seed_0006_snapshot(test_db_url)
+        _scalar(test_db_url, "UPDATE project_repositories SET unlinked_at = now() RETURNING 1")
+        _scalar(test_db_url, "INSERT INTO project_repositories (project_id, id, github_repository_id, owner, name, "
+                             "default_branch, private, html_url) VALUES ('00000000-0000-0000-0000-000000000003', "
+                             "gen_random_uuid(), 2, 'o', 'r2', 'main', false, '') RETURNING 1")
+        import pytest
+        with pytest.raises(RuntimeError, match="link history"):
+            command.downgrade(cfg, "0006")
+        assert _scalar(test_db_url, "SELECT count(*) FROM project_repositories") == 2  # nothing deleted
+    finally:
+        command.upgrade(cfg, "head")

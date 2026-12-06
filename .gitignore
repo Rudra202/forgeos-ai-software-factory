@@ -4,6 +4,9 @@
 !.env.example
 *.pem
 *.key
+# Local credential files (e.g. a GitHub App private key) if kept inside the checkout. Prefer outside it.
+secrets/
+.forgeos-secrets/
 
 # --- Python ---
 .venv/

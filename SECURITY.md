@@ -172,6 +172,12 @@ Full detail: [docs/github-integration.md](docs/github-integration.md).
 | Abuse limits | 30 GitHub-calling requests per user per minute (in process); 20 snapshot requests per user per hour (database-backed); one ingestion per repository at a time; GitHub rate limits surface as 429 with `Retry-After` |
 | Revocation | Disconnect revokes the cached token (best effort) and deletes its ciphertext; GitHub refusing to mint a token marks the connection revoked. Snapshots stay readable |
 | Verification | Mock provider: API, UI and live browser tests. Real App provider: mocked-transport tests only — **live GitHub is unverified until credentials exist** |
+| Rate limits vs. revocation (4.1) | Primary and secondary GitHub rate limits (403/429 with `retry-after` or `remaining: 0`) are never treated as authorization failures, so a throttle can't revoke a connection |
+| Early token rejection (4.1) | A cached installation token GitHub rejects with 401 is discarded and re-minted once; persistent refusal marks the connection revoked |
+| Webhooks (4.2) | Optional; disabled without `FORGE_GITHUB_WEBHOOK_SECRET` (≥ 20 chars). HMAC-SHA256 signature checked in constant time before parsing; body size cap; delivery ids stored for idempotency/replay rejection; pushes only *queue* snapshots for opted-in links whose repository **and** installation ids match an active connection; no payload stored. The one exempted CSRF path is `POST /api/v1/github/webhook`, which never uses the session cookie |
+| Relink/unlink (4.2) | Editor role, audited, refused during ingestion; previous links and their snapshots are kept as history (never deleted) |
+| Retention (4.2) | Disabled by default; operator-run with a dry run by default; deleting requires `--apply` plus `--confirm-database` matching the connected database (PostgreSQL 19, `forgeos_app`); every deletion is audited first |
+| GitHub Enterprise (4.2) | Authorization origin and tarball redirect hosts derive from the configured URLs; nothing GitHub.com-specific is hardcoded |
 
 ## Code execution
 

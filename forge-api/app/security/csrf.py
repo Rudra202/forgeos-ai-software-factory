@@ -58,12 +58,19 @@ async def _reject(scope: Scope, receive: Receive, send: Send, detail: str) -> No
 
 
 class CSRFMiddleware:
-    def __init__(self, app: ASGIApp, allowed_origins: list[str]) -> None:
+    """``exempt_post_paths``: exact paths whose POSTs authenticate by other means and never use the session
+    cookie (only the GitHub webhook, which is HMAC-signed). Nothing else is exempt."""
+
+    def __init__(self, app: ASGIApp, allowed_origins: list[str], exempt_post_paths: frozenset[str] = frozenset()) -> None:
         self.app = app
         self.allowed = {o.rstrip("/") for o in allowed_origins}
+        self.exempt = exempt_post_paths
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] in SAFE_METHODS or not scope["path"].startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        if scope["method"] == "POST" and scope["path"] in self.exempt:
             await self.app(scope, receive, send)
             return
 

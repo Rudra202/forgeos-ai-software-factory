@@ -96,8 +96,9 @@ class GitHubAppProvider:
         self._download = httpx2.Client(**common)
         api_host = urlsplit(self.api_url).hostname or ""
         web_host = urlsplit(self.web_url).hostname or ""
-        #: Hosts a tarball redirect may point to (GitHub.com uses codeload.github.com).
-        self._download_hosts = {api_host, web_host, "codeload.github.com", f"codeload.{web_host}"}
+        #: Hosts a tarball redirect may point to, derived from the configured GitHub: codeload.github.com for
+        #: GitHub.com; the server's own host (e.g. /_codeload) for GitHub Enterprise Server. Nothing hardcoded.
+        self._download_hosts = {api_host, web_host, f"codeload.{web_host}"}
 
     def __repr__(self) -> str:
         return f"GitHubAppProvider(app_id={self.app_id!r}, api_url={self.api_url!r})"
@@ -132,7 +133,10 @@ class GitHubAppProvider:
         status = response.status_code
         if status < 400:
             return
-        if status == 429 or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0"):
+        # Primary limits: 403/429 with x-ratelimit-remaining: 0. Secondary limits: 403/429 with retry-after while
+        # remaining > 0. Neither is an authorization failure (which would revoke the connection).
+        if status == 429 or (status == 403 and (response.headers.get("x-ratelimit-remaining") == "0"
+                                                or response.headers.get("retry-after"))):
             retry_after = response.headers.get("retry-after")
             reset = response.headers.get("x-ratelimit-reset")
             wait = 60
@@ -140,14 +144,15 @@ class GitHubAppProvider:
                 wait = int(retry_after)
             elif reset and reset.isdigit():
                 wait = max(1, int(reset) - int(time.time()))
-            raise GitHubRateLimited("GitHub rate limit reached", retry_after=min(wait, 3600))
+            raise GitHubRateLimited("GitHub rate limit reached", retry_after=min(wait, 3600), http_status=status)
         if status in (401, 403):
-            raise GitHubAuthError("GitHub refused the request (credentials revoked, expired or lacking access)")
+            raise GitHubAuthError("GitHub refused the request (credentials revoked, expired or lacking access)",
+                                  http_status=status)
         if status == 404:
-            raise GitHubNotFound("Not found on GitHub, or not accessible to this installation")
+            raise GitHubNotFound("Not found on GitHub, or not accessible to this installation", http_status=status)
         if status >= 500:
-            raise GitHubUnavailable("GitHub is unavailable")
-        raise GitHubError(f"GitHub rejected the request (HTTP {status})")
+            raise GitHubUnavailable("GitHub is unavailable", http_status=status)
+        raise GitHubError(f"GitHub rejected the request (HTTP {status})", http_status=status)
 
     @staticmethod
     def _json(response: httpx2.Response) -> dict:

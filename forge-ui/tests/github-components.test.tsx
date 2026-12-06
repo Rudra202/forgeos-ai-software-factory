@@ -12,6 +12,7 @@ const {
   GitHubDisabledNotice,
   LinkedRepositorySummary,
   RepositoryChoices,
+  RepositoryManagement,
   SnapshotList,
   SnapshotMetadata,
   TreeListing,
@@ -29,7 +30,7 @@ const repo = (o: Partial<GitHubRepository> = {}): GitHubRepository => ({
   html_url: 'https://github.com/acme/api', updated_at: '2026-12-01T00:00:00Z', archived: false, ...o,
 });
 const snapshot = (o: Partial<Snapshot> = {}): Snapshot => ({
-  id: 's1', project_id: 'p1', repository_full_name: 'acme/api', branch: 'main', commit_sha: 'abcdef0'.padEnd(40, '1'),
+  id: 's1', project_id: 'p1', repository_full_name: 'acme/api', repository_active: true, requested_by: 'u1', branch: 'main', commit_sha: 'abcdef0'.padEnd(40, '1'),
   status: 'completed', error: null, attempts: 1, file_count: 8, stored_bytes: 2048, archive_bytes: 4096,
   skipped: { secret: 2 }, simulated: false, created_at: '2026-12-06T10:00:00Z', started_at: null, finished_at: '2026-12-06T10:00:05Z', ...o,
 });
@@ -81,7 +82,7 @@ describe('repository selection', () => {
 describe('linked repository', () => {
   const linked: ProjectRepository = {
     id: 'r1', project_id: 'p1', connection_id: 'c1', connection_status: 'active', github_repository_id: 9001, owner: 'acme',
-    name: 'api', full_name: 'acme/api', default_branch: 'main', private: true, html_url: '', simulated: false, created_at: '2026-12-06T10:00:00Z',
+    name: 'api', full_name: 'acme/api', default_branch: 'main', private: true, html_url: '', simulated: false, auto_ingest: false, created_at: '2026-12-06T10:00:00Z',
   };
 
   it('summarises the repository', () => {
@@ -127,7 +128,7 @@ describe('snapshots', () => {
 
 describe('snapshot browsing', () => {
   it('lists directories before files, relative to the current directory', () => {
-    const out = html(<TreeListing tree={{ path: 'src', directories: ['app'], files: [{ path: 'src/main.py', size: 10, sha256: 'x', content_status: 'stored' }] }} onOpenDir={noop} onOpenFile={noop} />);
+    const out = html(<TreeListing tree={{ path: 'src', directories: ['app'], files: [{ path: 'src/main.py', size: 10, sha256: 'x', content_status: 'stored' }], next_after: null }} onOpenDir={noop} onOpenFile={noop} />);
     expect(out).toContain('app/');
     expect(out).toContain('main.py');
     expect(out).not.toContain('src/main.py<');
@@ -146,5 +147,44 @@ describe('snapshot browsing', () => {
   it('explains binary and oversized files instead of showing content', () => {
     expect(html(<FileView file={file({ content_status: 'binary', content: null })} />)).toContain('Binary file');
     expect(html(<FileView file={file({ content_status: 'too_large', content: null })} />)).toContain('size limit');
+  });
+});
+
+describe('Phase 4.2', () => {
+  it('labels snapshots of previous repositories and webhook-triggered ones, and never offers retry for history', () => {
+    const out = html(
+      <SnapshotList
+        snapshots={[
+          snapshot({ id: 'old', status: 'failed', repository_active: false, repository_full_name: 'acme/old' }),
+          snapshot({ id: 'hook', requested_by: null }),
+        ]}
+        canRetry
+        onRetry={noop}
+      />,
+    );
+    expect(out).toContain('Previous repository: acme/old');
+    expect(out).toContain('Push webhook');
+    expect(out).not.toContain('Retry ingestion');
+  });
+
+  it('offers change, unlink and the auto-ingest toggle, explaining when webhooks are off', () => {
+    const repo: ProjectRepository = {
+      id: 'r1', project_id: 'p1', connection_id: 'c1', connection_status: 'active', github_repository_id: 1, owner: 'acme',
+      name: 'api', full_name: 'acme/api', default_branch: 'main', private: false, html_url: '', simulated: false, auto_ingest: true,
+      created_at: '2026-12-06T10:00:00Z',
+    };
+    const off = html(<RepositoryManagement repo={repo} webhooksEnabled={false} pending={false} onToggleAutoIngest={noop} onChange={noop} onUnlink={noop} />);
+    expect(off).toContain('Change repository');
+    expect(off).toContain('Unlink');
+    expect(off).toContain('checked=""');
+    expect(off).toContain('webhooks are not configured');
+    const on = html(<RepositoryManagement repo={repo} webhooksEnabled pending={false} onToggleAutoIngest={noop} onChange={noop} onUnlink={noop} />);
+    expect(on).not.toContain('webhooks are not configured');
+  });
+
+  it('shows Load more only while the directory has further pages', () => {
+    const page = { path: '', directories: ['a'], files: [], next_after: 'd:a' };
+    expect(html(<TreeListing tree={page} onOpenDir={noop} onOpenFile={noop} onLoadMore={noop} />)).toContain('Load more');
+    expect(html(<TreeListing tree={{ ...page, next_after: null }} onOpenDir={noop} onOpenFile={noop} onLoadMore={noop} />)).not.toContain('Load more');
   });
 });

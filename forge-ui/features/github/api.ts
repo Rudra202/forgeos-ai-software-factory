@@ -29,8 +29,12 @@ export const githubApi = {
     }),
   projectRepository: (projectId: string, signal?: AbortSignal) =>
     apiRequest<ProjectRepository | null>(`/projects/${enc(projectId)}/repository`, { signal }),
-  linkRepository: (projectId: string, body: { connection_id: string; repository_id: number }) =>
+  linkRepository: (projectId: string, body: { connection_id: string; repository_id: number; replace?: boolean; auto_ingest?: boolean }) =>
     apiRequest<ProjectRepository>(`/projects/${enc(projectId)}/repository`, { method: 'PUT', body }),
+  updateRepository: (projectId: string, body: { auto_ingest: boolean }) =>
+    apiRequest<ProjectRepository>(`/projects/${enc(projectId)}/repository`, { method: 'PATCH', body }),
+  unlinkRepository: (projectId: string) =>
+    apiRequest<void>(`/projects/${enc(projectId)}/repository`, { method: 'DELETE' }),
   snapshots: (projectId: string, signal?: AbortSignal) =>
     apiRequest<Snapshot[]>(`/projects/${enc(projectId)}/repository/snapshots`, { signal }),
   requestSnapshot: (projectId: string, branch?: string) =>
@@ -40,8 +44,14 @@ export const githubApi = {
     }),
   snapshot: (id: string, signal?: AbortSignal) => apiRequest<Snapshot>(snap(id), { signal }),
   retrySnapshot: (id: string) => apiRequest<Snapshot>(`${snap(id)}/retry`, { method: 'POST' }),
-  tree: (id: string, path = '', signal?: AbortSignal) =>
-    apiRequest<SnapshotTree>(`${snap(id)}/tree`, { query: path ? { path } : undefined, signal }),
+  tree: (id: string, path = '', signal?: AbortSignal, page: { after?: string | null; limit?: number } = {}) => {
+    const query: Record<string, string> = {
+      ...(path ? { path } : {}),
+      ...(page.after ? { after: page.after } : {}),
+      ...(page.limit ? { limit: String(page.limit) } : {}),
+    };
+    return apiRequest<SnapshotTree>(`${snap(id)}/tree`, { query: Object.keys(query).length ? query : undefined, signal });
+  },
   files: (id: string, opts: { prefix?: string; after?: string; limit?: number } = {}, signal?: AbortSignal) =>
     apiRequest<SnapshotFileMeta[]>(`${snap(id)}/files`, {
       query: {

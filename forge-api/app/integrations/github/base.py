@@ -22,6 +22,11 @@ class GitHubError(Exception):
 
     status = 502
 
+    def __init__(self, message: str = "", *, http_status: int | None = None) -> None:
+        super().__init__(message)
+        #: GitHub's HTTP status, when the error came from a response (e.g. 401 vs 403).
+        self.http_status = http_status
+
 
 class GitHubAuthError(GitHubError):
     """Credentials rejected, revoked or lacking access (401/403 from GitHub, or a bad OAuth code)."""
@@ -36,8 +41,8 @@ class GitHubNotFound(GitHubError):
 class GitHubRateLimited(GitHubError):
     status = 429
 
-    def __init__(self, message: str, retry_after: int = 60) -> None:
-        super().__init__(message)
+    def __init__(self, message: str, retry_after: int = 60, *, http_status: int | None = None) -> None:
+        super().__init__(message, http_status=http_status)
         self.retry_after = retry_after
 
 

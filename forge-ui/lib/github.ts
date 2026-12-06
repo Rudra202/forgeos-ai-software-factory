@@ -12,6 +12,9 @@ export interface GitHubStatus {
   reason: string | null;
   permissions: Record<string, string>;
   limits: Record<string, number>;
+  /** Origin the browser may be sent to for authorization (GitHub.com or GitHub Enterprise Server); null in mock mode. */
+  authorize_origin?: string | null;
+  webhooks_enabled?: boolean;
 }
 
 export interface GitHubConnection {
@@ -60,6 +63,7 @@ export interface ProjectRepository {
   private: boolean;
   html_url: string;
   simulated: boolean;
+  auto_ingest: boolean;
   created_at: string;
 }
 
@@ -69,6 +73,10 @@ export interface Snapshot {
   id: string;
   project_id: string;
   repository_full_name: string;
+  /** False for snapshots of a repository that was since unlinked or replaced (history). */
+  repository_active: boolean;
+  /** Null when queued by a push webhook. */
+  requested_by: string | null;
   branch: string;
   commit_sha: string;
   status: SnapshotStatus;
@@ -95,6 +103,18 @@ export interface SnapshotTree {
   path: string;
   directories: string[];
   files: SnapshotFileMeta[];
+  /** Cursor for the next page (pass as `after`); null on the last page. */
+  next_after: string | null;
+}
+
+/** Append a further page of the same directory (pages never overlap: the API pages by sorted path). */
+export function mergeTreePages(current: SnapshotTree, next: SnapshotTree): SnapshotTree {
+  return {
+    path: current.path,
+    directories: [...current.directories, ...next.directories],
+    files: [...current.files, ...next.files],
+    next_after: next.next_after,
+  };
 }
 
 export interface SnapshotFileContent extends SnapshotFileMeta {
@@ -201,10 +221,12 @@ export function callbackMessage(result: string | null, reason: string | null): {
 }
 
 /**
- * Only navigate the browser to an authorization URL that is http(s) and either on this origin (mock mode
- * returns to our own callback) or on GitHub. Defence in depth: the URL comes from our own API.
+ * Only navigate the browser to an authorization URL that is either this origin's own callback (mock mode)
+ * or an https URL on the authorization origin the server reports (GitHub.com, or a GitHub Enterprise
+ * Server). Defence in depth: the URL comes from our own API. Without a reported origin (older servers),
+ * only github.com is accepted.
  */
-export function isSafeAuthorizeUrl(url: string, currentOrigin: string): boolean {
+export function isSafeAuthorizeUrl(url: string, currentOrigin: string, authorizeOrigin?: string | null): boolean {
   let parsed: URL;
   try {
     parsed = new URL(url, currentOrigin);
@@ -213,5 +235,15 @@ export function isSafeAuthorizeUrl(url: string, currentOrigin: string): boolean 
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
   if (parsed.origin === currentOrigin) return parsed.pathname === '/api/v1/github/callback';
-  return parsed.protocol === 'https:' && (parsed.hostname === 'github.com' || parsed.hostname.endsWith('.github.com'));
+  if (parsed.protocol !== 'https:') return false;
+  if (authorizeOrigin) {
+    let allowed: URL;
+    try {
+      allowed = new URL(authorizeOrigin);
+    } catch {
+      return false;
+    }
+    return allowed.protocol === 'https:' && parsed.origin === allowed.origin;
+  }
+  return parsed.hostname === 'github.com';
 }

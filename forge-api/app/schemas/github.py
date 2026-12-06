@@ -34,6 +34,9 @@ class GitHubStatusOut(OutputModel):
     #: Repository permissions ForgeOS requests (always read-only).
     permissions: dict[str, str]
     limits: dict[str, int]
+    #: Origin the browser may be sent to for authorization (GitHub.com or a GitHub Enterprise Server); null in mock mode.
+    authorize_origin: str | None
+    webhooks_enabled: bool
 
 
 class ConnectStartOut(OutputModel):
@@ -79,6 +82,14 @@ class LinkRepositoryIn(InputModel):
     connection_id: uuid.UUID
     #: GitHub's numeric repository id, as listed for this connection (re-verified with GitHub on link).
     repository_id: Annotated[int, Field(gt=0, lt=2**63)]
+    #: Required to swap in a different repository; the current link is kept as history.
+    replace: bool = False
+    #: Queue a snapshot on pushes to the default branch (signed webhooks). Unchanged when omitted.
+    auto_ingest: bool | None = None
+
+
+class RepositoryUpdateIn(InputModel):
+    auto_ingest: bool
 
 
 class ProjectRepositoryOut(OutputModel):
@@ -94,6 +105,7 @@ class ProjectRepositoryOut(OutputModel):
     private: bool
     html_url: str
     simulated: bool
+    auto_ingest: bool
     created_at: datetime
 
 
@@ -106,6 +118,10 @@ class SnapshotOut(OutputModel):
     id: uuid.UUID
     project_id: uuid.UUID
     repository_full_name: str
+    #: False for snapshots of a repository that was since unlinked or replaced (kept as history).
+    repository_active: bool
+    #: Null when queued by a push webhook.
+    requested_by: uuid.UUID | None
     branch: str
     commit_sha: str
     status: Literal["queued", "ingesting", "completed", "failed"]
@@ -132,6 +148,8 @@ class TreeOut(OutputModel):
     path: str
     directories: list[str]
     files: list[SnapshotFileOut]
+    #: Pass as ``after`` to get the next page; null on the last page.
+    next_after: str | None
 
 
 class FileContentOut(SnapshotFileOut):

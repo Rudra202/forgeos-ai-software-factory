@@ -351,3 +351,54 @@ def test_production_refuses_the_mock_github_provider_and_plain_http() -> None:
     app_problems = Settings(_env_file=None, github_provider="app", github_api_url="http://ghe.internal",
                             **base).production_problems()
     assert any("FORGE_GITHUB_API_URL must use https" in p for p in app_problems)
+
+
+# --- Phase 4.1: secondary rate limits, http status, GitHub Enterprise Server -------------------------------
+
+def test_secondary_rate_limit_is_not_an_auth_error() -> None:
+    """403 + retry-after with quota left is GitHub's secondary limit: it must never revoke a connection."""
+    response = httpx2.Response(403, headers={"retry-after": "17", "x-ratelimit-remaining": "4000"})
+    with pytest.raises(GitHubRateLimited) as exc:
+        _provider(lambda r: response).create_installation_token(1)
+    assert exc.value.retry_after == 17 and exc.value.http_status == 403
+
+
+def test_auth_errors_carry_the_http_status() -> None:
+    for code in (401, 403):
+        with pytest.raises(GitHubAuthError) as exc:
+            _provider(lambda r, code=code: httpx2.Response(code)).get_repository("t", 1)
+        assert exc.value.http_status == code
+
+
+def _ghes(handler) -> GitHubAppProvider:
+    return GitHubAppProvider(app_id="1", app_slug="forgeos", client_id="c", client_secret="s", private_key_pem=PEM,
+                             callback_url="https://forge.corp.example/api/v1/github/callback",
+                             api_url="https://ghe.corp.example/api/v3", web_url="https://ghe.corp.example",
+                             transport=httpx2.MockTransport(handler), clock=lambda: 1_800_000_000)
+
+
+def test_enterprise_server_urls_are_used_for_every_call() -> None:
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if request.url.path.endswith("/access_token"):
+            return httpx2.Response(200, json={"access_token": "u"})
+        return httpx2.Response(200, json={"installations": []})
+
+    provider = _ghes(handler)
+    assert provider.authorize_url("S" * 43) == f"https://ghe.corp.example/apps/forgeos/installations/new?state={'S' * 43}"
+    provider.exchange_code("abc")
+    provider.user_installation_ids("u")
+    assert seen == ["https://ghe.corp.example/login/oauth/access_token",
+                    "https://ghe.corp.example/api/v3/user/installations?per_page=100&page=1"]
+
+
+def test_enterprise_tarball_redirect_to_its_own_host_is_allowed_but_not_elsewhere() -> None:
+    def handler(request):
+        if request.url.path.startswith("/api/v3/"):
+            return httpx2.Response(302, headers={"location": "https://ghe.corp.example/_codeload/acme/api/tar.gz/abc"})
+        return httpx2.Response(200, content=b"tar")
+    assert _ghes(handler).download_tarball("t", "acme/api", "a" * 40, max_bytes=10) == b"tar"
+    with pytest.raises(GitHubUnavailable):
+        _ghes(lambda r: httpx2.Response(302, headers={"location": "https://codeload.github.com/x"}))             .download_tarball("t", "acme/api", "a" * 40, max_bytes=10)

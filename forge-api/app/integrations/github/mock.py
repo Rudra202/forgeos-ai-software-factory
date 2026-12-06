@@ -98,11 +98,15 @@ class MockGitHubProvider:
         self.installation_ids = {MOCK_INSTALLATION_ID} if installation_ids is None else installation_ids
         #: Test hooks: set to an exception instance to make the next matching call fail.
         self.fail: dict[str, Exception] = {}
+        #: Like ``fail`` but raised once, then removed.
+        self.fail_once: dict[str, Exception] = {}
         self.revoked_tokens: list[str] = []
         self.calls: list[str] = []
 
     def _maybe_fail(self, op: str) -> None:
         self.calls.append(op)
+        if op in self.fail_once:
+            raise self.fail_once.pop(op)
         if op in self.fail:
             raise self.fail[op]
 
