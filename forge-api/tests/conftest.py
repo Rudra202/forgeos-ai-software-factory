@@ -27,7 +27,7 @@ if sys.platform == "win32":
 
 from api_helpers import CSRF, register
 
-TABLES = ("github_webhook_deliveries, snapshot_directories, snapshot_files, repository_snapshots, project_repositories, github_installation_tokens, "
+TABLES = ("analysis_evidence, analysis_findings, repository_analyses, github_webhook_deliveries, snapshot_directories, snapshot_files, repository_snapshots, project_repositories, github_installation_tokens, "
           "github_connections, github_oauth_states, approvals, run_events, step_runs, workflow_runs, audit_logs, "
           "projects, workspace_members, workspaces, user_sessions, users")
 

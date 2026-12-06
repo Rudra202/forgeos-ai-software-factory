@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { Badge, Button, Card, EmptyState, ErrorState, Field, FormError, LoadingState, formatDate } from '@/components/ui';
 import { githubApi } from '@/features/github/api';
@@ -27,6 +27,7 @@ import {
   type SnapshotFileContent,
   type SnapshotTree,
 } from '@/lib/github';
+import { lineInRange, type LineRange } from '@/lib/intelligence';
 
 // ---- presentational (SSR-tested) ---------------------------------------------------------------------
 
@@ -263,15 +264,47 @@ export function TreeListing({
   );
 }
 
-export function FileView({ file }: { file: SnapshotFileContent }) {
+export function FileView({ file, highlight = null }: { file: SnapshotFileContent; highlight?: LineRange | null }) {
+  const firstHighlighted = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    firstHighlighted.current?.scrollIntoView({ block: 'center' });
+  }, [file.path, highlight?.start, highlight?.end]);
+  const lines = file.content_status === 'stored' && file.content !== null ? file.content.split(/\r?\n/) : null;
+  if (lines && lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs text-zinc-500">
         {formatBytes(file.size)} · SHA-256 <code className="break-all">{file.sha256}</code>
+        {highlight && (
+          <>
+            {' · '}
+            <span className="text-amber-700 dark:text-amber-300">
+              {highlight.start === highlight.end ? `line ${highlight.start}` : `lines ${highlight.start}–${highlight.end}`} highlighted
+              {lines && highlight.start > lines.length ? ' (beyond the end of this file)' : ''}
+            </span>
+          </>
+        )}
       </p>
-      {file.content_status === 'stored' && file.content !== null ? (
-        <pre tabIndex={0} aria-label={`Contents of ${file.path}`} className="max-h-[32rem] overflow-auto rounded-md bg-zinc-100 p-3 text-xs dark:bg-zinc-900">
-          {file.content}
+      {lines ? (
+        <pre tabIndex={0} aria-label={`Contents of ${file.path}`} className="max-h-[32rem] overflow-auto rounded-md bg-zinc-100 py-3 text-xs dark:bg-zinc-900">
+          <ol className="m-0 list-none p-0">
+            {lines.map((line, i) => {
+              const n = i + 1;
+              const hit = lineInRange(n, highlight);
+              return (
+                <li
+                  key={n}
+                  id={`L${n}`}
+                  ref={hit && n === highlight?.start ? firstHighlighted : undefined}
+                  data-highlighted={hit ? 'true' : undefined}
+                  className={hit ? 'flex bg-amber-100 dark:bg-amber-900/40' : 'flex'}
+                >
+                  <span aria-hidden="true" className="w-12 shrink-0 select-none pr-3 text-right text-zinc-400">{n}</span>
+                  <span className="whitespace-pre pr-3">{line}</span>
+                </li>
+              );
+            })}
+          </ol>
         </pre>
       ) : (
         <p className="text-sm text-zinc-500">

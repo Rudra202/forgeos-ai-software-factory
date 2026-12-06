@@ -2,9 +2,13 @@
 
 A modular, multi-user AI software factory (POC). Developers register, get a personal workspace,
 create projects, invite teammates, and run multi-agent workflows with human approval checkpoints.
-Projects can link a GitHub repository and ingest read-only snapshots of it (Phase 4).
+Projects can link a GitHub repository and ingest read-only snapshots of it (Phase 4), then analyse a snapshot
+with six read-only intelligence agents whose findings link to exact source lines (Phase 5).
 
-> **Status: Phase 4 — GitHub integration and repository ingestion** (read-only snapshots; tested with the
+> **Status: Phase 5 — repository intelligence** (deterministic static analysis of stored snapshots by six
+> agents with `repo:read` only; every finding is a fact, inference or unknown with verified path/line evidence;
+> secrets redacted, repository text treated as data, nothing executed; optional labelled AI overview: see
+> [docs/repository-intelligence.md](docs/repository-intelligence.md)). Phase 4 — GitHub integration and repository ingestion (read-only snapshots; tested with the
 > labelled mock GitHub provider; live GitHub needs App credentials: see
 > [docs/github-integration.md](docs/github-integration.md)). Phase 3 — persistent workflow execution: Database-backed workflow runs and step runs
 > (queued → running → waiting_for_approval → completed / failed / rejected / cancelled), ordered agent
@@ -121,6 +125,7 @@ worker with a durable queue is future work.
 ## Docs
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- [Repository intelligence](docs/repository-intelligence.md) · [Agent capabilities](docs/agent-capabilities.md) · [Evidence model](docs/evidence-model.md) · [Intelligence security](docs/security.md)
 - [GitHub integration & repository ingestion](docs/github-integration.md): verification status, App setup checklist, local credentials, encryption key, webhooks, retention, relinking, API, data model, limits, troubleshooting
 - Phase 3 reports: [progress](PHASE3_PROGRESS.md) · [QA](PHASE3_QA_REPORT.md) · [blockers](PHASE3_BLOCKERS.md)
 - [CONTRIBUTING](CONTRIBUTING.md) · [SECURITY](SECURITY.md)

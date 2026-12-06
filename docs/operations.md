@@ -86,6 +86,10 @@ afterwards completes the run.
 | `FORGE_CREDENTIAL_ENCRYPTION_KEY` | unset | Required whenever GitHub is enabled (any environment); `<key id>:<base64url 32 bytes>`; keep it in a secret manager, never in git |
 | `FORGE_GITHUB_WEBHOOK_SECRET` | unset | Enables signed push/installation webhooks ([github-integration.md](github-integration.md#webhooks-phase-42-optional)) |
 | `FORGE_SNAPSHOT_RETENTION_KEEP` / `FORGE_SNAPSHOT_RETENTION_MIN_AGE_DAYS` | `0` / `30` | Snapshot retention (0 = disabled); applied only by `scripts/snapshot_retention.py` |
+| `FORGE_INTELLIGENCE_MAX_FILES_LISTED` / `_MAX_FILES_READ` / `_MAX_FILE_BYTES` / `_MAX_TOTAL_BYTES` | `50000` / `400` / `262144` / `16777216` | Per-analysis bounds for repository intelligence; beyond them an analysis completes and says what it did not read ([repository-intelligence.md](repository-intelligence.md#bounds-performance)) |
+| `FORGE_INTELLIGENCE_MAX_REQUESTS_PER_HOUR` / `FORGE_INTELLIGENCE_EXPLAIN_PER_MINUTE` | `20` / `60` | Analysis start/retry requests per user per hour (database-backed); file-explain requests per user per minute (in process) |
+| `FORGE_INTELLIGENCE_WORKERS` | `1` | Analysis worker threads in the API process |
+| `FORGE_INTELLIGENCE_USE_LLM` | `false` | Adds a labelled, unverified AI overview through the configured LLM provider (mock unless an API key is set) |
 
 Every active-run quota applies to starting, retrying, and approving a step that resumes later steps: above any
 of them the API returns **429** with `Retry-After: 30` and names the quota. Approving the final step (which
@@ -130,7 +134,7 @@ and any fallback reason.
 | Agent or provider error | Step retried up to its `max_retries`, then the run is `failed` with the error | Fix the cause (e.g. provider key), then **Retry** |
 | Workflow definition changed since the run started | Retry or resume fails with "Workflow definition changed…" | Start a new run |
 | Run stuck `running` while the API is up | Shouldn't happen: worker exceptions mark the run `failed` | Restart the API; recovery marks it `failed`, then retry |
-| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0007 (head)`) |
+| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0008 (head)`) |
 
 Rejected and cancelled runs are human decisions and can't be retried; start a new run instead.
 
@@ -146,6 +150,8 @@ it. Queued, paused and finished runs are deleted with the project, along with th
 | Encryption key lost or rotated away | Cached installation tokens can't be decrypted | Nothing: they are ignored and re-minted. Configure a valid key and restart |
 | Checking real GitHub App settings | `python -m uv run python scripts/github_readiness.py` (offline; prints only present/missing) | Fix what it lists |
 | Old snapshots taking space | Retention is off by default | Set `FORGE_SNAPSHOT_RETENTION_KEEP`, dry-run `scripts/snapshot_retention.py`, then `--apply --confirm-database forgeos` |
+| API stopped during a repository analysis | On startup the analysis becomes `failed` ("Interrupted"); earlier results are not mixed with new ones | An editor clicks **Retry** on the project's *Repository intelligence* card or the analysis page |
+| Analysis `failed` "Every analysis agent failed" | Each agent's error type is in the analysis stats | Retry; if it persists, report it (repository content never appears in errors) |
 | Trying the flow locally without GitHub | `FORGE_GITHUB_PROVIDER=mock` plus a generated `FORGE_CREDENTIAL_ENCRYPTION_KEY` (see [github-integration.md](github-integration.md#generating-an-encryption-key)) | Everything is labelled simulated |
 
 ## Workflow run states

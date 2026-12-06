@@ -179,6 +179,26 @@ Full detail: [docs/github-integration.md](docs/github-integration.md).
 | Retention (4.2) | Disabled by default; operator-run with a dry run by default; deleting requires `--apply` plus `--confirm-database` matching the connected database (PostgreSQL 19, `forgeos_app`); every deletion is audited first |
 | GitHub Enterprise (4.2) | Authorization origin and tarball redirect hosts derive from the configured URLs; nothing GitHub.com-specific is hardcoded |
 
+## Phase 5 controls: repository intelligence
+
+Full threat model and test mapping: [docs/security.md](docs/security.md).
+
+- **No execution.** Repository content is never executed, imported, built or installed. Analysis is static:
+  Python `ast` parsing, bounded regex, and manifests parsed as data.
+- **Repository text is data, never instructions.** Agents are deterministic. Instruction-like text is only
+  reported, with line evidence. The optional AI overview keeps a fixed system message, places repository data
+  in a delimited untrusted block, and is labelled unverified.
+- **Least privilege.** Agents hold `repo:read` only and the single read-only `repo_snapshot` tool, granted
+  per step. The default registry's copy of the tool is unbound and refuses everything.
+- **Tenant isolation.** Membership-joined queries return 404 to non-members on every analysis endpoint.
+  Starting and retrying analyses needs the editor role.
+- **Secrets.** All text is redacted before analysis. Audit entries hold counts only. Errors carry type names
+  only.
+- **Bounds.** There are limits on files listed and read, bytes per file and in total, request page sizes,
+  hourly analysis requests (database-backed) and explain requests per minute.
+- **Traceability.** Every evidence path and line range is verified against the snapshot before storage.
+  Unverifiable items are dropped and counted.
+
 ## Code execution
 
 - `DisabledRunner` (current default): executes nothing; results report `executed_code=false`.

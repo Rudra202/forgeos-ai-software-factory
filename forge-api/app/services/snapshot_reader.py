@@ -54,12 +54,14 @@ class DbSnapshotReader:
     def info(self) -> SnapshotInfo:
         return self._info
 
-    def _metadata(self, prefix: str = "", limit: int = MAX_LIST) -> list[SnapshotFile]:
+    def _metadata(self, prefix: str = "", limit: int = MAX_LIST, after: str | None = None) -> list[SnapshotFile]:
         stmt = select(SnapshotFileRow.path, SnapshotFileRow.size, SnapshotFileRow.sha256, SnapshotFileRow.content_status) \
             .where(SnapshotFileRow.snapshot_id == self._id)
         if prefix:
             escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             stmt = stmt.where((SnapshotFileRow.path == prefix) | SnapshotFileRow.path.like(f"{escaped}/%", escape="\\"))
+        if after is not None:
+            stmt = stmt.where(SnapshotFileRow.path > after)  # keyset page on the (snapshot_id, path) index
         with self._maker() as s:
             rows = s.execute(stmt.order_by(SnapshotFileRow.path).limit(max(0, limit))).all()
         return [SnapshotFile(path=p, size=sz, sha256=h, content_status=cs) for p, sz, h, cs in rows]
@@ -78,8 +80,8 @@ class DbSnapshotReader:
         return DirectoryListing(path=base, directories=tuple(d.rpartition("/")[2] for d in dirs),
                                 files=tuple(SnapshotFile(path=p, size=sz, sha256=h, content_status=cs) for p, sz, h, cs in rows))
 
-    def list_files(self, prefix: str = "", *, limit: int = 1000) -> list[SnapshotFile]:
-        return self._metadata(normalize_repo_path(prefix, allow_root=True), min(limit, MAX_LIST))
+    def list_files(self, prefix: str = "", *, limit: int = 1000, after: str | None = None) -> list[SnapshotFile]:
+        return self._metadata(normalize_repo_path(prefix, allow_root=True), min(limit, MAX_LIST), after)
 
     def read_file(self, path: str, max_bytes: int = 200_000) -> str:
         key = normalize_repo_path(path)

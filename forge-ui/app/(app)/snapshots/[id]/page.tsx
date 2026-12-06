@@ -10,14 +10,17 @@ import { projectsApi } from '@/features/projects/api';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { actionErrorMessage } from '@/lib/api';
 import { baseName, mergeTreePages, parentPath, pathSegments, shortSha, type SnapshotTree } from '@/lib/github';
+import { parseLineRange } from '@/lib/intelligence';
 
-/** Read-only snapshot browser. Directory and open file live in the URL (?path=, ?file=) so views can be shared. */
+/** Read-only snapshot browser. Directory, open file and highlighted lines live in the URL (?path=, ?file=, ?lines=) so views can be shared. */
 export default function SnapshotPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const params = useSearchParams();
   const dir = params.get('path') ?? '';
   const filePath = params.get('file');
+  // ?lines=12-20 (from an analysis evidence link) highlights that range of the open file.
+  const highlight = parseLineRange(params.get('lines'));
 
   const snapshot = useApiData((signal) => githubApi.snapshot(id, signal), [id]);
   const ready = snapshot.status === 'ready' && snapshot.data.status === 'completed';
@@ -100,7 +103,7 @@ export default function SnapshotPage() {
               <p className="mb-2 break-all text-xs text-zinc-500"><code>{filePath}</code></p>
               {file.status === 'loading' && <LoadingState />}
               {file.status === 'error' && <ErrorState message={file.error.status === 404 ? 'File not found in this snapshot.' : file.error.message} onRetry={file.error.status === 404 ? undefined : file.reload} />}
-              {file.status === 'ready' && file.data && <FileView file={file.data} />}
+              {file.status === 'ready' && file.data && <FileView file={file.data} highlight={highlight} />}
             </Card>
           )}
         </div>

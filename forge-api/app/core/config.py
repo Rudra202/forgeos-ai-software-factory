@@ -137,6 +137,21 @@ class Settings(BaseSettings):
     #: Snapshots younger than this are never deleted, whatever ``snapshot_retention_keep`` says.
     snapshot_retention_min_age_days: int = 30
 
+    # --- repository intelligence (docs/repository-intelligence.md) -----------------------------------------
+    #: Files listed per analysis (metadata only); beyond it the listing is reported as truncated.
+    intelligence_max_files_listed: int = 50_000
+    #: Files whose content an analysis may read, bytes per file, and bytes overall.
+    intelligence_max_files_read: int = 400
+    intelligence_max_file_bytes: int = 256 * 1024
+    intelligence_max_total_bytes: int = 16 * 1024 * 1024
+    #: Analysis requests (incl. retries) per user per hour (database-backed).
+    intelligence_max_requests_per_hour: int = 20
+    #: Single-file "explain" requests per user per minute (in process).
+    intelligence_explain_per_minute: int = 60
+    intelligence_workers: int = 1
+    #: Add an AI-written overview through the configured LLM provider. Off by default; never required.
+    intelligence_use_llm: bool = False
+
     # --- repository ingestion limits ------------------------------------------------------------------
     ingest_max_archive_bytes: int = 100 * 1024 * 1024
     ingest_max_total_bytes: int = 200 * 1024 * 1024
@@ -176,7 +191,9 @@ class Settings(BaseSettings):
         "max_active_runs_per_workspace", "max_active_runs_per_user", "max_active_runs_global",
         "max_events_per_run", "github_requests_per_minute", "github_state_ttl_seconds", "ingest_max_archive_bytes",
         "ingest_max_total_bytes", "ingest_max_files", "ingest_max_file_bytes", "ingest_max_requests_per_hour",
-        "ingest_workers", "github_webhook_max_body_bytes",
+        "ingest_workers", "github_webhook_max_body_bytes", "intelligence_max_files_listed", "intelligence_max_files_read",
+        "intelligence_max_file_bytes", "intelligence_max_total_bytes", "intelligence_max_requests_per_hour",
+        "intelligence_explain_per_minute", "intelligence_workers",
     )
     @classmethod
     def _positive(cls, value: int) -> int:

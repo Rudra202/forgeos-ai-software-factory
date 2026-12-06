@@ -97,7 +97,7 @@ Worker leases (heartbeats) instead of startup recovery are future work.
 
 ### Later (Phase 5+)
 
-Agents read repository snapshots during runs; later, approved change sets are applied to a new branch
+Agents read repository snapshots through the read-only `repo_snapshot` tool (Phase 5, repository intelligence); later, approved change sets are applied to a new branch
 through the GitHub API (requires a separately approved write permission) and audited.
 
 ## GitHub integration and repository snapshots (Phase 4)
@@ -107,6 +107,26 @@ forge-control owns the read-only snapshot contracts (`forge_control/repository.p
 policy; forge-ui only presents. Connections belong to workspaces, a linked repository to a project, snapshots
 to the linked repository. The ingestion worker uses the same database-queue pattern as runs. Details,
 security properties and the data model: [github-integration.md](github-integration.md).
+
+## Repository intelligence (Phase 5)
+
+`forge_control.intelligence` holds the analysis logic and depends only on forge-control contracts and the
+`RepositorySnapshotReader` protocol:
+- `BoundedSnapshotAccess` gives a budgeted, redacting, path-normalising read view;
+- the `repo_snapshot` tool (`repo:read`) exposes that view to agents;
+- the static analyzers, the six agents and the `repository_intelligence` workflow build on it;
+- the evidence model and its verification check what the agents return.
+
+forge-api adds:
+- the persistence (`repository_analyses`, `analysis_findings`, `analysis_evidence`; migration 0008);
+- a DB-backed `DbSnapshotReader` with keyset listing;
+- the `AnalysisWorker`, the same database-queue pattern as ingestion and runs;
+- membership-joined endpoints.
+
+forge-ui presents findings and links evidence to snapshot lines. The workflow runs on the existing
+`WorkflowEngine` with per-step permission grants. Nothing from a repository is executed. Details:
+[repository-intelligence.md](repository-intelligence.md), [agent-capabilities.md](agent-capabilities.md),
+[evidence-model.md](evidence-model.md), [security.md](security.md).
 
 ## Boundary enforcement
 

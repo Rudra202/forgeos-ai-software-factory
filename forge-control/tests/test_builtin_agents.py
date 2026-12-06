@@ -8,11 +8,14 @@ from forge_control.registry.bootstrap import build_default_registries
 from forge_control.workflows import StepDef, WorkflowDefinition
 
 EXPECTED_AGENTS = {"project_manager", "architect", "developer", "tester", "reviewer", "security_auditor"}
+INTELLIGENCE_AGENTS = {"repository_explorer", "architecture_analyst", "dependency_analyst", "code_understanding",
+                       "test_analyst", "documentation_analyst"}
 
 
 def test_default_registries_contain_all_agents_and_workflows() -> None:
     regs = build_default_registries()
-    assert set(regs.agents.keys()) == EXPECTED_AGENTS
+    assert set(regs.agents.keys()) == EXPECTED_AGENTS | INTELLIGENCE_AGENTS
+    regs.validate()  # every agent's required tools (incl. repo_snapshot) are registered
     assert set(regs.workflows.keys()) == {"feature_development", "security_review"}
 
 

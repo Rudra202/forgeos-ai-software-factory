@@ -4,7 +4,11 @@ API = "/api/v1"
 def test_agent_registry_listing(user_a) -> None:
     agents = user_a.get(f"{API}/agents").json()
     keys = {a["key"] for a in agents}
-    assert keys == {"project_manager", "architect", "developer", "tester", "reviewer", "security_auditor"}
+    assert keys == {"project_manager", "architect", "developer", "tester", "reviewer", "security_auditor",
+                    "repository_explorer", "architecture_analyst", "dependency_analyst", "code_understanding",
+                    "test_analyst", "documentation_analyst"}
+    explorer = next(a for a in agents if a["key"] == "repository_explorer")
+    assert explorer["required_tools"] == ["repo_snapshot"]
     sec = next(a for a in agents if a["key"] == "security_auditor")
     assert sec["name"] == "Security Auditor" and "security" in sec["capabilities"]
 

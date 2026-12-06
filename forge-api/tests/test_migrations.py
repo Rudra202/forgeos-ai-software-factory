@@ -22,6 +22,7 @@ PHASE3_TABLES = {"workflow_runs", "step_runs", "run_events", "approvals"}
 PHASE4_TABLES = {"github_oauth_states", "github_connections", "github_installation_tokens", "project_repositories",
                  "repository_snapshots", "snapshot_files"}
 PHASE42_TABLES = {"snapshot_directories", "github_webhook_deliveries"}
+PHASE5_TABLES = {"repository_analyses", "analysis_findings", "analysis_evidence"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
 #: Composite indexes added by 0004 (run-history paging, event polling).
@@ -90,7 +91,7 @@ def test_0006_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, cl
     try:
         _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
                              "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
-        assert PHASE4_TABLES | PHASE42_TABLES <= _tables(test_db_url)
+        assert PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES <= _tables(test_db_url)
         command.downgrade(cfg, "0005")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES  # exactly the Phase 4 tables removed
         assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
@@ -119,7 +120,7 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str, clean_db) -> N
         command.upgrade(cfg, "0002")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
-        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES
+        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES
         assert _rev3_columns(test_db_url) == REV3_COLUMNS and _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests
@@ -187,5 +188,17 @@ def test_0007_downgrade_refuses_to_destroy_link_history(test_db_url: str, clean_
         with pytest.raises(RuntimeError, match="link history"):
             command.downgrade(cfg, "0006")
         assert _scalar(test_db_url, "SELECT count(*) FROM project_repositories") == 2  # nothing deleted
+    finally:
+        command.upgrade(cfg, "head")
+
+
+def test_0008_is_additive(test_db_url: str, clean_db) -> None:
+    cfg = _config(test_db_url)
+    try:
+        assert PHASE5_TABLES <= _tables(test_db_url)
+        command.downgrade(cfg, "0007")
+        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES
+        command.upgrade(cfg, "0008")
+        assert PHASE5_TABLES <= _tables(test_db_url)
     finally:
         command.upgrade(cfg, "head")

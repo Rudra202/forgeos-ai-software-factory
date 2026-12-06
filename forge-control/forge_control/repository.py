@@ -145,7 +145,9 @@ class RepositorySnapshotReader(Protocol):
 
     def list_dir(self, path: str = "") -> DirectoryListing: ...
 
-    def list_files(self, prefix: str = "", *, limit: int = 1000) -> list[SnapshotFile]: ...
+    def list_files(self, prefix: str = "", *, limit: int = 1000, after: str | None = None) -> list[SnapshotFile]:
+        """Files ordered by path; ``after`` (a path from the previous page) continues a listing."""
+        ...
 
     def read_file(self, path: str, max_bytes: int = 200_000) -> str: ...
 
@@ -189,10 +191,10 @@ class InMemorySnapshotReader:
     def list_dir(self, path: str = "") -> DirectoryListing:
         return directory_listing(path, self._files.values())
 
-    def list_files(self, prefix: str = "", *, limit: int = 1000) -> list[SnapshotFile]:
+    def list_files(self, prefix: str = "", *, limit: int = 1000, after: str | None = None) -> list[SnapshotFile]:
         base = normalize_repo_path(prefix, allow_root=True)
-        matches = sorted((f for p, f in self._files.items() if not base or p == base or p.startswith(f"{base}/")),
-                         key=lambda f: f.path)
+        matches = sorted((f for p, f in self._files.items() if (not base or p == base or p.startswith(f"{base}/"))
+                          and (after is None or p > after)), key=lambda f: f.path)
         return matches[: max(0, limit)]
 
     def read_file(self, path: str, max_bytes: int = 200_000) -> str:

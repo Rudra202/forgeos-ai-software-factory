@@ -37,11 +37,18 @@ class Registries:
 
 
 def build_default_registries() -> Registries:
+    # Imported here: the intelligence package itself builds on this module's Registries.
+    from forge_control.intelligence.access import RepoSnapshotTool
+    from forge_control.intelligence.agents import INTELLIGENCE_AGENTS
+
     agents = AgentRegistry()
-    for agent_cls in (*BUILTIN_AGENTS, SecurityAuditorAgent):
+    for agent_cls in (*BUILTIN_AGENTS, SecurityAuditorAgent, *INTELLIGENCE_AGENTS):
         agents.add(agent_cls)
 
-    tools = ToolRegistry()  # repo/static-check tools are registered per run in Phase 3/4
+    # The repo_snapshot tool is registered unbound (it refuses everything); forge-api binds a per-snapshot
+    # instance for each repository analysis. Other repo/static-check tools are registered per run.
+    tools = ToolRegistry()
+    tools.add(RepoSnapshotTool())
 
     workflows = WorkflowRegistry()
     for wf in BUILTIN_WORKFLOWS:
