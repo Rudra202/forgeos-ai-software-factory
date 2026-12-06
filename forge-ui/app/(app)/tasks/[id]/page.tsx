@@ -15,6 +15,7 @@ import {
   RequirementList,
   ReviewSection,
   RevisionEditor,
+  SnapshotNotice,
   TaskStatusBadge,
   ValidationList,
 } from '@/features/engineering/components';
@@ -23,7 +24,7 @@ import { projectsApi } from '@/features/projects/api';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
 import { actionErrorMessage } from '@/lib/api';
-import { TASK_TABS, isTaskTab, newRequestId, taskActions, taskPollInterval, type TaskTab } from '@/lib/engineering';
+import { TASK_TABS, isTaskTab, newRequestId, planBlockedReason, taskActions, taskPollInterval, type TaskTab } from '@/lib/engineering';
 
 /** One engineering task: requirements, plan, proposed changes, review, validation, approval and history. */
 export default function TaskPage() {
@@ -93,8 +94,8 @@ export default function TaskPage() {
       <div className="flex flex-wrap gap-2">
         {actions.plan && (
           <Button variant={t.current_plan_version ? 'secondary' : 'primary'} pending={pending}
-            disabled={t.snapshot_available === false}
-            title={t.snapshot_available === false ? 'No completed repository snapshot: link a repository and ingest a snapshot first' : undefined}
+            disabled={planBlockedReason(t) !== null}
+            title={planBlockedReason(t) ?? undefined}
             onClick={() => void act(() => engineeringApi.requestPlan(t.id, { expected_version: t.version, client_request_id: newRequestId() }))}>
             {t.current_plan_version ? 'Re-plan' : 'Generate plan'}
           </Button>
@@ -116,11 +117,7 @@ export default function TaskPage() {
           </Button>
         )}
       </div>
-      {t.snapshot_available === false && (
-        <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
-          This project has no completed repository snapshot. Planning is unavailable until a repository is linked and a snapshot is ingested.
-        </p>
-      )}
+      <SnapshotNotice task={t} />
       {actionError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{actionError}</p>}
       {job && (
         <Card title="Workflow">

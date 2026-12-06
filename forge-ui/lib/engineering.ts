@@ -274,6 +274,13 @@ export interface TaskActions {
   cancel: boolean;
 }
 
+export const NO_SNAPSHOT_REASON = 'No completed repository snapshot: link a repository and ingest a snapshot first';
+
+/** Why planning can't start even though the caller may plan (null when it can). The API enforces the same rule. */
+export function planBlockedReason(task: Pick<Task, 'snapshot_available'>): string | null {
+  return task.snapshot_available === false ? NO_SNAPSHOT_REASON : null;
+}
+
 /** What the caller may do now. Mirrors the API's rules; the API still enforces them. */
 export function taskActions(task: Pick<Task, 'status' | 'role' | 'project_status' | 'active_job' | 'current_plan_version' | 'current_patch_version'>): TaskActions {
   const editor = task.role === 'owner' || task.role === 'editor';

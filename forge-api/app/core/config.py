@@ -237,6 +237,24 @@ class Settings(BaseSettings):
             raise ValueError("must be at least 1")
         return value
 
+    @field_validator("llm_provider")
+    @classmethod
+    def _llm_provider(cls, value: str) -> str:
+        value = (value or "mock").strip().lower()
+        if value not in ("mock", "anthropic"):
+            raise ValueError("must be 'mock' or 'anthropic'")
+        return value
+
+    @field_validator("llm_model")
+    @classmethod
+    def _llm_model(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        if len(value) > 100 or not all(c.isalnum() or c in "-._:@" for c in value):
+            raise ValueError("must be a model ID such as 'claude-opus-5-5' (letters, digits, - . _ : @; max 100)")
+        return value
+
     @field_validator("llm_max_retries")
     @classmethod
     def _llm_retries(cls, value: int) -> int:

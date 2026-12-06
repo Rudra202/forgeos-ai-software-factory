@@ -35,6 +35,11 @@ class PlatformOut(BaseModel):
     llm_provider: str
     llm_simulated: bool
     llm_fallback_reason: str | None
+    #: The provider asked for in configuration, the model in use (None for mock) and whether engineering patch
+    #: generation calls the provider at all (off: patches are labelled placeholders and no model call is made).
+    llm_requested: str = "mock"
+    llm_model: str | None = None
+    ai_patch_generation: bool = False
     decision_engine: str
     decision_simulated: bool
     decision_fallback_reason: str | None

@@ -273,6 +273,17 @@ def test_malformed_ai_edits_are_counted_and_credential_like_edits_refused() -> N
     assert any("Refused 2 malformed" in n for n in ws.notes)
 
 
+def test_no_model_call_is_made_when_ai_patch_generation_is_disabled() -> None:
+    access, results, _o = plan_for()
+
+    def explode(request):
+        raise AssertionError("the provider must not be called when AI generation is disabled")
+
+    provider = MockProvider(explode)
+    ws, _res, _out, _ctx = patch_for(results, access, provider=provider, use_llm=False)
+    assert provider.calls == [] and ws.generator == "placeholder" and ws.simulated is True
+
+
 def test_provider_failure_falls_back_to_a_labelled_placeholder() -> None:
     access, results, _o = plan_for()
     ws, _res, _out, _ctx = patch_for(results, access, provider=MockProvider(lambda r: "{not json"), use_llm=True)

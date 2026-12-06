@@ -52,6 +52,26 @@ def test_production_never_falls_back_to_the_mock_provider() -> None:
     create_app(Settings(_env_file=None, llm_provider="anthropic"))
 
 
+@pytest.mark.parametrize("field,value", [
+    ("llm_provider", "openai"), ("llm_provider", "anthropic-typo"), ("llm_model", "claude opus"),
+    ("llm_model", "x" * 101), ("llm_model", "model;rm -rf"), ("llm_max_retries", 6), ("llm_max_retries", -1),
+    ("llm_max_output_tokens", 0), ("engineering_max_active_jobs_per_workspace", 0),
+    ("engineering_max_job_attempts", 0), ("engineering_max_job_attempts", -3)])
+def test_llm_and_job_limit_settings_are_validated(field, value) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})
+
+
+def test_llm_and_job_limit_defaults_are_conservative() -> None:
+    s = Settings(_env_file=None)
+    assert s.llm_provider == "mock" and s.llm_model is None and s.engineering_use_llm is False
+    assert s.llm_max_retries == 2 and s.engineering_max_active_jobs_per_workspace == 10
+    assert s.engineering_max_job_attempts == 3
+    assert Settings(_env_file=None, llm_provider=" Anthropic ", llm_model="").llm_provider == "anthropic"
+    assert Settings(_env_file=None, llm_model=" claude-opus-5-5 ").llm_model == "claude-opus-5-5"
+    assert Settings(_env_file=None, engineering_max_job_attempts=5).engineering_max_job_attempts == 5
+
+
 @pytest.mark.parametrize("origin", ["forge.example.com", "ftp://forge.example.com", "https://forge.example.com/app",
                                     "https://user:pw@forge.example.com", "https://forge.example.com?x=1"])
 def test_malformed_origins_rejected_in_every_environment(origin) -> None:

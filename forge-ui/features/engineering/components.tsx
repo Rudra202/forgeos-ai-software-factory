@@ -17,6 +17,7 @@ import {
   lineRef,
   newRequestId,
   parseUnifiedDiff,
+  planBlockedReason,
   severitySummary,
   severityTone,
   statusInfo,
@@ -36,6 +37,16 @@ import {
 import { shortSha } from '@/lib/github';
 
 // ---- presentational (SSR-tested) ----------------------------------------------------------------------
+
+/** Says up front that planning needs a repository snapshot (instead of failing only after a click). */
+export function SnapshotNotice({ task }: { task: Pick<Task, 'snapshot_available'> }) {
+  if (!planBlockedReason(task)) return null;
+  return (
+    <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+      This project has no completed repository snapshot. Planning is unavailable until a repository is linked and a snapshot is ingested.
+    </p>
+  );
+}
 
 export function TaskStatusBadge({ status }: { status: string }) {
   const info = statusInfo(status);

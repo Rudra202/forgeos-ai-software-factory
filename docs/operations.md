@@ -109,8 +109,12 @@ and any fallback reason.
   are flagged `simulated=true`.
 - `anthropic` with a key uses the real adapter. Every call has a timeout, and refusals, truncation and API
   errors become a `ProviderError`.
-- `anthropic` without a key, or an unknown provider name, falls back to the mock **at startup**. The
-  fallback reason is logged and shown on the platform panel.
+- `anthropic` without a key falls back to the mock **at startup** (production refuses to start instead). The
+  fallback reason is logged and shown on the platform panel. An unknown provider name or a malformed
+  `FORGE_LLM_MODEL` is a configuration error: the API refuses to start.
+- Engineering patch generation calls the provider only with `FORGE_ENGINEERING_USE_LLM=true`; otherwise no
+  model request is made and patches are labelled placeholders.
+- Offline check (no model request, never prints the key): `python -m uv run python scripts/llm_readiness.py`.
 - A provider error **during** a step fails that attempt. The step's `max_retries` applies, and then the run
   fails with the error recorded. Nothing silently switches to the mock mid-run, so real and simulated
   output are never mixed within one run.
@@ -192,3 +196,32 @@ deployment needs worker leases (heartbeats) instead of startup recovery, which i
   `X-Forwarded-Proto: https`; then `FORGE_TRUSTED_PROXIES` lists the proxies between it and the API.
 - forge-api reachable only from forge-ui (bind to `127.0.0.1` or a private network), never directly by browsers.
 - `FORGE_ENV=production`, explicit HTTPS `FORGE_ALLOWED_ORIGINS`, and exactly one API process.
+
+## Backup and restore (manual; no scheduled backups yet)
+
+ForgeOS uses the PostgreSQL 19 server on port 5432 (`forgeos`, tests on `forgeos_test`). The PostgreSQL 14
+and 15 installations are unrelated: never point these commands at them. Credentials come from `.env`;
+set `PGPASSWORD` in the shell for the command only.
+
+```powershell
+$bin = 'C:\Program Files\PostgreSQL\19\bin'
+# Backup (read-only, safe while running). The file contains user data and encrypted tokens: store it privately.
+& "$bin\pg_dump.exe" -h localhost -p 5432 -U forgeos_app -d forgeos -Fc -f forgeos-YYYYMMDD.dump
+& "$bin\pg_restore.exe" --list forgeos-YYYYMMDD.dump | Select-String alembic_version   # sanity check
+```
+
+Restore, never over a live database:
+
+1. Stop the API (workers run in-process; a restore under a running API leaves jobs half-written).
+2. Restore into a **new, empty** database, e.g. `forgeos_restore`:
+   `createdb -h localhost -p 5432 -U <admin> -O forgeos_app forgeos_restore`, then
+   `pg_restore -h localhost -p 5432 -U forgeos_app -d forgeos_restore --no-owner forgeos-YYYYMMDD.dump`.
+3. Point `FORGE_DATABASE_URL` at it and run `./scripts/migrate.ps1` (`alembic upgrade head`): a dump from an
+   older revision is upgraded forward; a dump from a **newer** revision than the code is not supported.
+4. Start the API. Startup recovery marks interrupted jobs failed; they can be retried.
+5. Keep the old database until the restored one is checked, then switch names if wanted.
+
+Limitations: no schedule, no point-in-time recovery, no off-machine copy; RPO is the age of the last manual
+dump. `FORGE_CREDENTIAL_ENCRYPTION_KEY` must be backed up separately (without it, stored GitHub tokens can't
+be decrypted; reconnect GitHub). Verified on 2026-12-06: `pg_dump -Fc` of `forgeos` (revision 0010, 42
+tables) succeeded and `pg_restore --list` read it. A full restore drill has **not** been performed.

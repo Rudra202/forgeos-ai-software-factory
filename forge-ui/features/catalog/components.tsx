@@ -18,7 +18,7 @@ export function PlatformStatus() {
   );
 }
 
-function PlatformDetails({ p }: { p: Platform }) {
+export function PlatformDetails({ p }: { p: Platform }) {
   return (
     <dl className="grid gap-3 text-sm">
       <div className="flex items-center justify-between gap-2">
@@ -29,6 +29,20 @@ function PlatformDetails({ p }: { p: Platform }) {
         </dd>
       </div>
       {p.llm_fallback_reason && <p className="text-xs text-amber-700 dark:text-amber-300">Mock in use: {p.llm_fallback_reason}</p>}
+      {p.llm_model && (
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-zinc-500">Model</dt>
+          <dd><code>{p.llm_model}</code></dd>
+        </div>
+      )}
+      {p.ai_patch_generation !== undefined && (
+        <div className="flex items-center justify-between gap-2">
+          <dt className="text-zinc-500">AI patch generation</dt>
+          <dd>{p.ai_patch_generation && !p.llm_simulated ? <Badge tone="green">On</Badge>
+            : p.ai_patch_generation ? <Badge tone="amber">On — mock provider, simulated</Badge>
+              : <Badge>Off — patches are labelled placeholders</Badge>}</dd>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2">
         <dt className="text-zinc-500">Decision engine</dt>
         <dd className="flex items-center gap-2">

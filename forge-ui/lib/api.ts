@@ -296,6 +296,10 @@ export interface Platform {
   llm_provider: string;
   llm_simulated: boolean;
   llm_fallback_reason: string | null;
+  /** Provider asked for in configuration, model in use (null on mock), and whether patch generation calls the model. */
+  llm_requested?: string;
+  llm_model?: string | null;
+  ai_patch_generation?: boolean;
   decision_engine: string;
   decision_simulated: boolean;
   decision_fallback_reason: string | null;
