@@ -49,6 +49,7 @@ function run(overrides: Partial<RunDetail> = {}): RunDetail {
     current_step_index: 0,
     decision: null,
     cancel_requested: false,
+    retry_limit: 3,
     role: 'editor',
     steps: [step()],
     approvals: [],
@@ -76,6 +77,14 @@ describe('RetryRunButton', () => {
     expect(html(<RetryRunButton run={run({ status: 'failed', role: 'viewer' })} onRetried={noop} />)).toBe('');
     expect(html(<RetryRunButton run={run({ status: 'completed' })} onRetried={noop} />)).toBe('');
     expect(html(<RetryRunButton run={run({ status: 'running' })} onRetried={noop} />)).toBe('');
+  });
+
+  it('explains the retry limit instead of offering a retry the API would refuse', () => {
+    const out = html(<RetryRunButton run={run({ status: 'failed', retry_count: 3, retry_limit: 3 })} onRetried={noop} />);
+    expect(out).toContain('Retry limit reached (3)');
+    expect(out).not.toContain('<button');
+    expect(html(<RetryRunButton run={run({ status: 'failed', role: 'viewer', retry_count: 3, retry_limit: 3 })}
+      onRetried={noop} />)).toBe('');
   });
 });
 

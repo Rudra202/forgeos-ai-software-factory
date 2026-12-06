@@ -11,13 +11,25 @@ import time
 from collections import deque
 from collections.abc import Callable
 
+MAX_TRACKED_KEYS = 50_000
+
 
 class LoginRateLimiter:
-    def __init__(self, max_failures: int, window_seconds: int, clock: Callable[[], float] = time.monotonic) -> None:
+    """Keys starting with ``ip:`` use ``ip_max_failures`` (default: ``max_failures``); all others ``max_failures``.
+
+    The per-IP limit is higher because clients behind one untrusted proxy share an IP bucket.
+    """
+
+    def __init__(self, max_failures: int, window_seconds: int, clock: Callable[[], float] = time.monotonic,
+                 *, ip_max_failures: int | None = None) -> None:
         self.max_failures = max_failures
+        self.ip_max_failures = ip_max_failures or max_failures
         self.window = window_seconds
         self._clock = clock
         self._failures: dict[str, deque[float]] = {}
+
+    def _limit(self, key: str) -> int:
+        return self.ip_max_failures if key.startswith("ip:") else self.max_failures
 
     def _prune(self, key: str) -> deque[float]:
         q = self._failures.setdefault(key, deque())
@@ -31,14 +43,22 @@ class LoginRateLimiter:
         waits = []
         for key in keys:
             q = self._prune(key)
-            if len(q) >= self.max_failures:
+            if len(q) >= self._limit(key):
                 waits.append(int(q[0] + self.window - self._clock()) + 1)
         return max(waits) if waits else None
 
     def record_failure(self, *keys: str) -> None:
         now = self._clock()
+        if len(self._failures) > MAX_TRACKED_KEYS:
+            self._sweep()
         for key in keys:
             self._prune(key).append(now)
+
+    def _sweep(self) -> None:
+        """Drop keys with no failures inside the window, so distinct emails can't grow memory without bound."""
+        for key in list(self._failures):
+            if not self._prune(key):
+                del self._failures[key]
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)

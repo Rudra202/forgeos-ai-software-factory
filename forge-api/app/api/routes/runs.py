@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, status
 
+from app.core.config import Settings
 from app.core.errors import NotFound
 from app.repositories import runs as repo
 from app.schemas.runs import (
@@ -25,7 +26,7 @@ from app.services.tenancy import project_access
 router = APIRouter(tags=["runs"])
 
 
-async def _detail(db, run, role: str) -> RunDetailOut:
+async def _detail(db, run, role: str, settings: Settings) -> RunDetailOut:
     steps = await repo.list_steps(db, run.id)
     step_keys = {s.id: s.step_key for s in steps}
     approvals = [
@@ -36,7 +37,7 @@ async def _detail(db, run, role: str) -> RunDetailOut:
     return RunDetailOut(
         **RunSummaryOut.model_validate(run).model_dump(),
         workflow_version=run.workflow_version, current_step_index=run.current_step_index, decision=run.decision,
-        cancel_requested=run.cancel_requested, role=role,
+        cancel_requested=run.cancel_requested, role=role, retry_limit=settings.max_run_retries,
         steps=[StepOut.model_validate(s) for s in steps], approvals=approvals,
     )
 
@@ -48,10 +49,10 @@ async def start_run(project_id: uuid.UUID, body: RunCreate, request: Request, us
     run = await service.start_run(
         db, user, project_id, workflow_key=body.workflow_key, task=body.task, dispatcher=request.app.state.dispatcher,
         provider_name=selection.active, provider_simulated=selection.simulated, ip=client.ip,
-        max_active=settings.max_active_runs_per_project,
+        settings=settings,
     )
     access = await service.run_access(db, user, run.id)
-    return await _detail(db, access.run, access.role)
+    return await _detail(db, access.run, access.role, settings)
 
 
 @router.get("/projects/{project_id}/runs", response_model=list[RunSummaryOut])
@@ -68,9 +69,9 @@ async def list_runs(
 
 
 @router.get("/runs/{run_id}", response_model=RunDetailOut)
-async def get_run(run_id: uuid.UUID, user: CurrentUser, db: DB) -> RunDetailOut:
+async def get_run(run_id: uuid.UUID, user: CurrentUser, db: DB, settings: AppSettings) -> RunDetailOut:
     access = await service.run_access(db, user, run_id)
-    return await _detail(db, access.run, access.role)
+    return await _detail(db, access.run, access.role, settings)
 
 
 @router.get("/runs/{run_id}/steps/{step_key}", response_model=StepOut)
@@ -97,8 +98,8 @@ async def approve(run_id: uuid.UUID, body: ApprovalDecisionIn, request: Request,
                   client: Client, settings: AppSettings) -> RunDetailOut:
     run = await service.decide(db, user, run_id, step_key=body.step_key, approve=True, comment=body.comment,
                                dispatcher=request.app.state.dispatcher, ip=client.ip,
-                               max_active=settings.max_active_runs_per_project)
-    return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
+                               settings=settings)
+    return await _detail(db, run, (await service.run_access(db, user, run.id)).role, settings)
 
 
 @router.post("/runs/{run_id}/reject", response_model=RunDetailOut)
@@ -106,19 +107,20 @@ async def reject(run_id: uuid.UUID, body: RejectionIn, request: Request, user: C
                  client: Client, settings: AppSettings) -> RunDetailOut:
     run = await service.decide(db, user, run_id, step_key=body.step_key, approve=False, comment=body.comment,
                                dispatcher=request.app.state.dispatcher, ip=client.ip,
-                               max_active=settings.max_active_runs_per_project)
-    return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
+                               settings=settings)
+    return await _detail(db, run, (await service.run_access(db, user, run.id)).role, settings)
 
 
 @router.post("/runs/{run_id}/retry", response_model=RunDetailOut)
 async def retry(run_id: uuid.UUID, request: Request, user: CurrentUser, db: DB, client: Client,
                 settings: AppSettings) -> RunDetailOut:
     run = await service.retry(db, user, run_id, dispatcher=request.app.state.dispatcher, ip=client.ip,
-                              max_active=settings.max_active_runs_per_project)
-    return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
+                              settings=settings)
+    return await _detail(db, run, (await service.run_access(db, user, run.id)).role, settings)
 
 
 @router.post("/runs/{run_id}/cancel", response_model=RunDetailOut)
-async def cancel(run_id: uuid.UUID, user: CurrentUser, db: DB, client: Client) -> RunDetailOut:
+async def cancel(run_id: uuid.UUID, user: CurrentUser, db: DB, client: Client,
+                 settings: AppSettings) -> RunDetailOut:
     run = await service.cancel(db, user, run_id, ip=client.ip)
-    return await _detail(db, run, (await service.run_access(db, user, run.id)).role)
+    return await _detail(db, run, (await service.run_access(db, user, run.id)).role, settings)

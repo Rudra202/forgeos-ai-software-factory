@@ -1,17 +1,25 @@
-"""Executes workflow runs in background threads and persists every transition.
+"""Executes workflow runs in background worker threads and persists every transition.
 
 Design:
 * The forge-control ``WorkflowEngine`` owns orchestration. This module only supplies persistence
   (``RunHooks``, ``EventSink``) backed by a *synchronous* SQLAlchemy engine, because the engine and
   agents are synchronous and run in worker threads.
-* A run is claimed atomically (``queued`` -> ``running``) so it can never execute twice concurrently.
+* The database is the queue. Each worker repeatedly *claims* the next queued run and executes it.
+  Claiming is atomic (``queued`` -> ``running`` with a conditional UPDATE), so a run never executes twice.
+* Fair scheduling: claims happen under the ``SCHEDULER`` advisory lock and pick the queued run of the
+  workspace with the fewest runs executing (oldest first within that), skipping workspaces already at
+  ``max_running_per_workspace`` and archived projects. With the default cap (workers - 1) one workspace
+  can never occupy every worker, so another tenant's run always finds one.
 * Each step transition commits immediately, so progress is visible live and earlier results survive
   any later failure.
-* Resuming after approval re-queues the run; the worker continues from ``current_step_index``.
-* On startup, runs left ``running`` by a previous process are marked failed/interrupted (never silently
-  re-executed), and ``queued`` runs are dispatched again.
+* Resuming after approval re-queues the run; a worker continues from ``current_step_index``.
+* Cancellation: the engine checks ``cancel_requested`` before every step and after the last one, and
+  finishing a run is conditional on it, so a cancel requested during the final step is never lost.
+* Events are capped per run (``max_events_per_run``); lifecycle events are always written.
+* On startup, runs left ``running`` by a previous process are marked failed/interrupted (or cancelled,
+  if cancellation had been requested) and never silently re-executed; ``queued`` runs are picked up again.
 
-POC limitation: one API process. Multiple processes would need a shared queue and leases.
+POC limitation: one API process. Multiple processes would need leases instead of startup recovery.
 """
 
 from __future__ import annotations
@@ -19,8 +27,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,19 +38,24 @@ from forge_control.execution import ExecutionRunner
 from forge_control.providers import LLMProvider
 from forge_control.registry.bootstrap import Registries
 from forge_control.workflows import EngineOutcome, StepDef, WorkflowEngine
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import RunEvent, StepRun, WorkflowRun
+from app.core import locks
+from app.models import Project, RunEvent, StepRun, WorkflowRun
 
 log = logging.getLogger("forgeos.runs")
 
 INTERRUPTED_MESSAGE = ("Interrupted: the API stopped while this run was executing. "
                        "Retry resumes it from the interrupted step.")
+INTERRUPTED_CANCEL_MESSAGE = "Cancelled: the API stopped while this run was executing and cancellation had been requested."
+FINAL_STEP_CANCEL_MESSAGE = ("Cancellation was requested while the final step ran: the run is marked cancelled. "
+                             "Completed step outputs are kept.")
 #: Step statuses whose output feeds later steps.
 _RESULT_STATUSES = {"succeeded": StepStatus.SUCCEEDED, "approved": StepStatus.SUCCEEDED,
                     "skipped": StepStatus.SKIPPED, "failed": StepStatus.FAILED}
 MAX_EVENT_CHARS = 4000
+_CLAIM_ATTEMPTS = 3
 
 
 def _now() -> datetime:
@@ -55,13 +68,37 @@ def _json_safe(value: Any) -> Any:
 
 
 class DbEventSink:
-    def __init__(self, maker: sessionmaker[Session], run_id: uuid.UUID) -> None:
-        self._maker, self._run_id = maker, run_id
+    """Persists run events, at most ``limit`` per run across all executions of it.
 
-    def log(self, level: LogLevel, message: str, *, step_key: str | None = None) -> None:
+    Past the limit one warning is written per execution and further events are dropped, except
+    ``essential`` (lifecycle) events, which are always written. The count is read once per execution.
+    """
+
+    def __init__(self, maker: sessionmaker[Session], run_id: uuid.UUID, limit: int | None = None) -> None:
+        self._maker, self._run_id, self._limit = maker, run_id, limit
+        self._count: int | None = None
+        self._suppressed = False
+
+    def _insert(self, level: str, message: str, step_key: str | None) -> None:
         with self._maker() as s:
             s.add(RunEvent(run_id=self._run_id, step_key=step_key, level=level, message=message[:MAX_EVENT_CHARS]))
             s.commit()
+        if self._count is not None:
+            self._count += 1
+
+    def log(self, level: LogLevel, message: str, *, step_key: str | None = None, essential: bool = False) -> None:
+        if self._limit is not None and not essential:
+            if self._count is None:
+                with self._maker() as s:
+                    self._count = s.scalar(select(func.count()).select_from(RunEvent)
+                                           .where(RunEvent.run_id == self._run_id)) or 0
+            if self._count >= self._limit:
+                if not self._suppressed:
+                    self._suppressed = True
+                    self._insert("warning", f"Event limit ({self._limit}) for this run reached; further events "
+                                            "are suppressed (lifecycle events are still recorded)", None)
+                return
+        self._insert(level, message, step_key)
 
 
 class DbRunHooks:
@@ -127,58 +164,149 @@ class RunDispatcher:
     decisions: DecisionEngine
     runner: ExecutionRunner
     workers: int = 2
-    _executor: ThreadPoolExecutor | None = None
+    #: Runs of one workspace executing at once (fairness; see module docstring).
+    max_running_per_workspace: int = 1
+    #: Events stored per run; None disables the cap.
+    max_events_per_run: int | None = 5000
+    #: Idle workers re-check the queue this often even without a wake-up (safety net).
+    poll_seconds: float = 2.0
+    _threads: list[threading.Thread] = dataclasses.field(default_factory=list)
+    _cond: threading.Condition = dataclasses.field(default_factory=threading.Condition)
+    _signals: int = 0
+    _stopping: bool = False
 
     # -- lifecycle --------------------------------------------------------------------------------
 
+    @property
+    def started(self) -> bool:
+        return bool(self._threads)
+
     def start(self) -> dict[str, list[str]]:
-        if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="forge-run")
-        return self.recover()
+        # Recover before any worker exists, so recovery can never mistake a freshly claimed run for a stale one.
+        report = self.recover()
+        if not self._threads:
+            self._stopping = False
+            self._threads = [threading.Thread(target=self._worker, name=f"forge-run-{i}", daemon=True)
+                             for i in range(self.workers)]
+            for t in self._threads:
+                t.start()
+        return report
 
     def stop(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=True, cancel_futures=True)
-            self._executor = None
+        """Stop the workers. A run being executed finishes first; queued runs stay queued for the next start."""
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
+        for t in self._threads:
+            t.join()
+        self._threads = []
 
     def submit(self, run_id: uuid.UUID) -> None:
-        if self._executor is None:
+        """Signal that ``run_id`` (or any run) was queued. The scheduler decides which run runs next."""
+        if not self._threads:
             raise RuntimeError("Run dispatcher is not started")
-        self._executor.submit(self.process, run_id)
+        self._wake(1)
+
+    def _wake(self, n: int) -> None:
+        if n <= 0:
+            return
+        with self._cond:
+            self._signals += n
+            self._cond.notify(n)
 
     # -- recovery ---------------------------------------------------------------------------------
 
     def recover(self) -> dict[str, list[str]]:
         with self.maker() as s:
-            stale = list(s.scalars(select(WorkflowRun.id).where(WorkflowRun.status == "running")))
-            for run_id in stale:
+            stale = s.execute(select(WorkflowRun.id, WorkflowRun.cancel_requested)
+                              .where(WorkflowRun.status == "running")).all()
+            for run_id, cancel_requested in stale:
+                message = INTERRUPTED_CANCEL_MESSAGE if cancel_requested else INTERRUPTED_MESSAGE
                 s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.status == "running")
-                          .values(status="interrupted", error=INTERRUPTED_MESSAGE, finished_at=func.now()))
+                          .values(status="interrupted", error=message, finished_at=func.now()))
+                if cancel_requested:
+                    # The person asked to stop: honour it rather than offering a retry of unwanted work.
+                    s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.status == "pending")
+                              .values(status="cancelled"))
                 s.execute(update(WorkflowRun).where(WorkflowRun.id == run_id)
-                          .values(status="failed", error=INTERRUPTED_MESSAGE, finished_at=func.now()))
-                s.add(RunEvent(run_id=run_id, level="error", message=INTERRUPTED_MESSAGE))
-            queued = list(s.scalars(select(WorkflowRun.id).where(WorkflowRun.status == "queued")))
+                          .values(status="cancelled" if cancel_requested else "failed", error=message,
+                                  finished_at=func.now()))
+                s.add(RunEvent(run_id=run_id, level="error" if not cancel_requested else "warning", message=message))
+            queued = list(s.scalars(
+                select(WorkflowRun.id).join(Project, Project.id == WorkflowRun.project_id)
+                .where(WorkflowRun.status == "queued", Project.status == "active")
+            ))
             s.commit()
-        for run_id in queued:
-            self.submit(run_id)
+        if self._threads:
+            self._wake(len(queued))
         if stale or queued:
             log.warning("Run recovery: %d interrupted, %d re-queued", len(stale), len(queued))
-        return {"interrupted": [str(r) for r in stale], "requeued": [str(r) for r in queued]}
+        return {"interrupted": [str(r) for r, _ in stale], "requeued": [str(r) for r in queued]}
 
-    # -- execution --------------------------------------------------------------------------------
+    # -- scheduling -------------------------------------------------------------------------------
 
-    def process(self, run_id: uuid.UUID) -> None:
-        try:
+    def _worker(self) -> None:
+        while True:
+            with self._cond:
+                if self._stopping:
+                    return
+            try:
+                run_id = self._claim_next()
+            except Exception:  # noqa: BLE001 - e.g. database briefly unreachable: back off and retry
+                log.exception("Could not claim the next run")
+                run_id = None
+            if run_id is None:
+                self._wait_for_work()
+                continue
+            self._run(run_id)
+
+    def _wait_for_work(self) -> None:
+        with self._cond:
+            if self._signals == 0 and not self._stopping:
+                self._cond.wait(self.poll_seconds)
+            if self._signals > 0:
+                self._signals -= 1
+
+    def _claim_next(self) -> uuid.UUID | None:
+        """Atomically claim the fairest queued run, or return None if there is nothing this worker may run."""
+        for _ in range(_CLAIM_ATTEMPTS):
             with self.maker() as s:
+                locks.advisory_xact_lock_sync(s, locks.SCHEDULER)
+                running = (
+                    select(Project.workspace_id.label("workspace_id"), func.count().label("n"))
+                    .select_from(WorkflowRun).join(Project, Project.id == WorkflowRun.project_id)
+                    .where(WorkflowRun.status == "running").group_by(Project.workspace_id).subquery()
+                )
+                load = func.coalesce(running.c.n, 0)
+                candidate = s.scalar(
+                    select(WorkflowRun.id)
+                    .join(Project, Project.id == WorkflowRun.project_id)
+                    .outerjoin(running, running.c.workspace_id == Project.workspace_id)
+                    .where(WorkflowRun.status == "queued", Project.status == "active",
+                           load < self.max_running_per_workspace)
+                    .order_by(load, WorkflowRun.created_at, WorkflowRun.id)
+                    .limit(1)
+                )
+                if candidate is None:
+                    s.commit()
+                    return None
                 claimed = s.execute(
                     update(WorkflowRun)
-                    .where(WorkflowRun.id == run_id, WorkflowRun.status == "queued")
+                    .where(WorkflowRun.id == candidate, WorkflowRun.status == "queued")
                     .values(status="running", started_at=func.coalesce(WorkflowRun.started_at, func.now()))
                     .returning(WorkflowRun.id)
                 ).first()
                 s.commit()
             if claimed:
-                self._execute(run_id)
+                return candidate
+            # Lost a race (e.g. cancelled between selection and claim): look again.
+        return None
+
+    # -- execution --------------------------------------------------------------------------------
+
+    def _run(self, run_id: uuid.UUID) -> None:
+        try:
+            self._execute(run_id)
         except Exception as exc:  # noqa: BLE001 - never leave a run stuck in 'running'
             log.exception("Run %s crashed", run_id)
             # Only the exception type reaches the run: messages can carry SQL or internal detail.
@@ -206,7 +334,7 @@ class RunDispatcher:
                 for st in steps if st.status in _RESULT_STATUSES
             }
 
-        sink = DbEventSink(self.maker, run_id)
+        sink = DbEventSink(self.maker, run_id, self.max_events_per_run)
         if workflow_key not in self.registries.workflows:
             self._finish(run_id, "failed", error=f"Workflow '{workflow_key}' is no longer registered")
             return
@@ -229,7 +357,8 @@ class RunDispatcher:
                 sink.log("info", f"Task classified by {decision.source}: {decision.task_type}, "
                                  f"complexity {decision.complexity}, risk {decision.risk}")
 
-        sink.log("info", "Run started" if start_index == 0 else f"Run resumed at step {start_index + 1}")
+        sink.log("info", "Run started" if start_index == 0 else f"Run resumed at step {start_index + 1}",
+                 essential=True)
         outcome = self.engine.run(definition, ctx, DbRunHooks(self.maker, run_id, sink),
                                   start_index=start_index, previous=previous)
         self._apply_outcome(run_id, outcome, sink)
@@ -250,23 +379,40 @@ class RunDispatcher:
                 s.commit()
             if not paused:
                 self._finish(run_id, "cancelled", index=outcome.next_index)
-                sink.log("warning", "Run cancelled at approval checkpoint")
+                sink.log("warning", "Run cancelled at approval checkpoint", essential=True)
             return
         if outcome.status == "cancelled":
             self._finish(run_id, "cancelled", index=outcome.next_index)
-            sink.log("warning", "Run cancelled")
+            sink.log("warning", "Run cancelled", essential=True)
             return
-        self._finish(run_id, outcome.status, error=outcome.error, index=outcome.next_index)
-        sink.log("error" if outcome.status == "failed" else "info", f"Run {outcome.status}"
-                 + (f": {outcome.error}" if outcome.error else ""))
+        final, cancel_requested = self._finish(run_id, outcome.status, error=outcome.error, index=outcome.next_index)
+        if final == "cancelled":
+            sink.log("warning", FINAL_STEP_CANCEL_MESSAGE, essential=True)
+            return
+        sink.log("error" if final == "failed" else "info", f"Run {final}"
+                 + (f": {outcome.error}" if outcome.error else ""), essential=True)
+        if final == "failed" and cancel_requested:
+            sink.log("warning", "Cancellation was requested, but the run failed before it could stop", essential=True)
 
-    def _finish(self, run_id: uuid.UUID, status: str, *, error: str | None = None, index: int | None = None) -> None:
-        values: dict[str, Any] = {"status": status, "error": error, "finished_at": func.now()}
+    def _finish(self, run_id: uuid.UUID, status: str, *, error: str | None = None,
+                index: int | None = None) -> tuple[str | None, bool]:
+        """Record a terminal status. Returns (final status, cancel_requested).
+
+        "completed" is conditional: if cancellation was requested meanwhile (e.g. during the final step), the
+        run ends "cancelled" instead. The cancel endpoint locks the run row, so the two are serialised and a
+        cancel request can never be silently dropped.
+        """
+        values: dict[str, Any] = {"error": error, "finished_at": func.now()}
+        values["status"] = (case((WorkflowRun.cancel_requested.is_(True), "cancelled"), else_="completed")
+                            if status == "completed" else status)
         if index is not None:
             values["current_step_index"] = index
         with self.maker() as s:
-            s.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(**values))
-            if status == "cancelled":
+            row = s.execute(update(WorkflowRun).where(WorkflowRun.id == run_id).values(**values)
+                            .returning(WorkflowRun.status, WorkflowRun.cancel_requested)).first()
+            final = row[0] if row else None
+            if final == "cancelled":
                 s.execute(update(StepRun).where(StepRun.run_id == run_id, StepRun.status == "pending")
                           .values(status="cancelled"))
             s.commit()
+        return final, bool(row[1]) if row else False

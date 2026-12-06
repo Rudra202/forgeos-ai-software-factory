@@ -16,7 +16,7 @@ from app.schemas.tenancy import (
     WorkspaceOut,
     WorkspaceUpdate,
 )
-from app.security.deps import DB, Client, CurrentUser
+from app.security.deps import DB, AppSettings, Client, CurrentUser
 from app.services import audit
 from app.services import tenancy as service
 
@@ -73,8 +73,10 @@ async def list_members(workspace_id: uuid.UUID, user: CurrentUser, db: DB) -> li
 
 
 @router.post("/{workspace_id}/members", response_model=MemberOut, status_code=status.HTTP_201_CREATED)
-async def add_member(workspace_id: uuid.UUID, body: MemberAdd, user: CurrentUser, db: DB, client: Client) -> MemberOut:
-    invitee, role = await service.add_member(db, user, workspace_id, email=body.email, role=body.role, ip=client.ip)
+async def add_member(workspace_id: uuid.UUID, body: MemberAdd, user: CurrentUser, db: DB, client: Client,
+                     settings: AppSettings) -> MemberOut:
+    invitee, role = await service.add_member(db, user, workspace_id, email=body.email, role=body.role, ip=client.ip,
+                                             settings=settings)
     return MemberOut(user_id=invitee.id, email=invitee.email, display_name=invitee.display_name, role=role)
 
 

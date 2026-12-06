@@ -1,0 +1,82 @@
+"""Production configuration safety (Phase 3.1, audit finding 7)."""
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings
+from app.main import UnsafeConfiguration, create_app
+
+DB = "postgresql+psycopg://forge:db-password-value@127.0.0.1:1/unused_test"
+PROD = {"env": "production", "database_url": DB, "allowed_origins": ["https://forge.example.com"]}
+
+
+def test_development_defaults_have_no_production_problems() -> None:
+    assert Settings(_env_file=None).production_problems() == []
+    assert Settings(_env_file=None, env="test").production_problems() == []
+
+
+def test_explicit_safe_production_settings_start() -> None:
+    settings = Settings(_env_file=None, **PROD)
+    assert settings.production_problems() == []
+    assert settings.cookie_secure is True and settings.session_cookie_name.startswith("__Host-")
+    create_app(settings)  # builds without connecting
+
+
+@pytest.mark.parametrize(("overrides", "fragment"), [
+    ({"database_url": None}, "FORGE_DATABASE_URL"),
+    ({"allowed_origins": ["http://forge.example.com"]}, "must use https"),
+    ({"allowed_origins": ["https://localhost:3000"]}, "local address"),
+    ({"allowed_origins": []}, "at least one origin"),
+    ({"session_ttl_hours": 24 * 90}, "FORGE_SESSION_TTL_HOURS"),
+    ({"trusted_proxies": ["0.0.0.0/0"]}, "FORGE_TRUSTED_PROXIES"),
+])
+def test_unsafe_production_settings_refuse_to_start(overrides, fragment) -> None:
+    settings = Settings(_env_file=None, **{**PROD, **overrides})
+    with pytest.raises(UnsafeConfiguration) as exc:
+        create_app(settings)
+    assert fragment in str(exc.value)
+    assert "db-password-value" not in str(exc.value)  # names settings, never their values
+
+
+def test_production_requires_explicit_origins() -> None:
+    settings = Settings(_env_file=None, env="production", database_url=DB)
+    assert any("set explicitly" in p for p in settings.production_problems())
+
+
+def test_production_never_falls_back_to_the_mock_provider() -> None:
+    settings = Settings(_env_file=None, **PROD, llm_provider="anthropic")  # no API key configured
+    with pytest.raises(UnsafeConfiguration) as exc:
+        create_app(settings)
+    assert "refusing to fall back to the mock" in str(exc.value)
+    # Development keeps the labelled fallback.
+    create_app(Settings(_env_file=None, llm_provider="anthropic"))
+
+
+@pytest.mark.parametrize("origin", ["forge.example.com", "ftp://forge.example.com", "https://forge.example.com/app",
+                                    "https://user:pw@forge.example.com", "https://forge.example.com?x=1"])
+def test_malformed_origins_rejected_in_every_environment(origin) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, allowed_origins=[origin])
+
+
+def test_origins_normalised() -> None:
+    assert Settings(_env_file=None, allowed_origins=["HTTPS://Forge.Example.com/"]).allowed_origins == [
+        "https://forge.example.com"]
+
+
+@pytest.mark.parametrize("field", ["run_workers", "max_active_runs_global", "register_max_per_ip",
+                                   "login_max_failures_per_ip", "max_events_per_run"])
+def test_limits_must_be_positive(field) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: 0})
+
+
+def test_unused_secret_key_setting_removed() -> None:
+    assert "secret_key" not in Settings.model_fields
+
+
+def test_workspace_execution_cap_leaves_a_worker_for_others() -> None:
+    assert Settings(_env_file=None, run_workers=2).running_runs_per_workspace == 1
+    assert Settings(_env_file=None, run_workers=4).running_runs_per_workspace == 3
+    assert Settings(_env_file=None, run_workers=1).running_runs_per_workspace == 1
+    assert Settings(_env_file=None, run_workers=4, max_running_runs_per_workspace=9).running_runs_per_workspace == 4

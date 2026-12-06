@@ -11,7 +11,8 @@ Guarantees:
   ``StepDef.max_retries``.
 * Pausing for approval is decided only by the workflow definition. An agent cannot request, grant or
   skip approval: an agent returning AWAITING_APPROVAL (or any non-terminal status) is an invalid output.
-* Cancellation is checked before every step.
+* Cancellation is checked before every step and once more after the last one, so a cancel requested
+  during the final step ends the run ``cancelled`` (the step's result is kept).
 * Agent logging is bounded: each step may emit at most ``MAX_AGENT_EVENTS_PER_STEP`` events (across
   all attempts), each at most ``MAX_EVENT_MESSAGE_CHARS`` characters, so an agent cannot flood the
   event store. Engine-level events are not counted.
@@ -167,6 +168,10 @@ class WorkflowEngine:
                 ctx.events.log("info", "Waiting for human approval", step_key=step.key)
                 return EngineOutcome("waiting_for_approval", index + 1, approval_step=step.key)
 
+        # A cancel requested while the last step ran must not vanish into "completed".
+        if start_index < len(definition.steps) and hooks.cancel_requested():
+            ctx.events.log("warning", "Run cancelled after its final step finished")
+            return EngineOutcome("cancelled", len(definition.steps))
         return EngineOutcome("completed", len(definition.steps))
 
     def execute_step(

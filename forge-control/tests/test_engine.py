@@ -169,6 +169,25 @@ def test_cancellation_checked_between_steps(ctx: ExecutionContext) -> None:
     assert [f[0] for f in hooks.finished] == ["s1"]
 
 
+def test_cancel_during_final_step_ends_cancelled_not_completed(ctx: ExecutionContext, sink) -> None:
+    engine = WorkflowEngine(registry(alpha=ok("a"), beta=ok("b")))
+    hooks = Recorder(cancel_after=2)  # requested while s2, the last step, was running
+    out = engine.run(wf(StepDef(key="s1", agent_key="alpha", title="1"), StepDef(key="s2", agent_key="beta", title="2")),
+                     ctx, hooks)
+    assert out.status == "cancelled" and out.next_index == 2
+    assert [(k, s) for k, s, _ in hooks.finished] == [("s1", StepStatus.SUCCEEDED), ("s2", StepStatus.SUCCEEDED)]
+    assert any("cancelled after its final step" in message for _, message, _ in sink.records)
+
+
+def test_resume_past_the_last_step_does_not_check_cancellation(ctx: ExecutionContext) -> None:
+    # Nothing left to run (e.g. resumed after a final approval): the outcome stays "completed".
+    hooks = Recorder(cancel_after=0)
+    out = WorkflowEngine(registry(alpha=ok("a"))).run(wf(StepDef(key="s1", agent_key="alpha", title="1")), ctx, hooks,
+                                                      start_index=1, previous={"s1": StepResult(
+                                                          status=StepStatus.SUCCEEDED, summary="a")})
+    assert out.status == "completed"
+
+
 def test_unknown_agent_fails_step(ctx: ExecutionContext) -> None:
     out = WorkflowEngine(AgentRegistry()).run(wf(StepDef(key="s1", agent_key="ghost", title="1")), ctx, Recorder())
     assert out.status == "failed" and "ghost" in out.error

@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.db import get_db
 from app.core.errors import Unauthorized
 from app.models import User, UserSession
+from app.security.client_ip import resolve_client_ip
 from app.services.auth import ClientInfo, resolve_session
 
 
@@ -21,12 +22,9 @@ def get_settings_dep(request: Request) -> Settings:
 
 def client_info(request: Request) -> ClientInfo:
     settings: Settings = request.app.state.settings
-    ip = request.client.host if request.client else None
-    # Only trust X-Forwarded-For when the direct peer is our own local proxy (Next.js).
-    if ip in settings.trusted_proxies:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            ip = forwarded.split(",")[0].strip()[:45] or ip
+    peer = request.client.host if request.client else None
+    # X-Forwarded-For counts only behind explicitly trusted proxies (see app/security/client_ip.py).
+    ip = resolve_client_ip(peer, request.headers.get("x-forwarded-for"), settings.trusted_proxies)
     return ClientInfo(ip=ip, user_agent=request.headers.get("user-agent"))
 
 

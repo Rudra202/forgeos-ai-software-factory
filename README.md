@@ -8,7 +8,9 @@ GitHub integration arrives in a later phase.
 > (queued → running → waiting_for_approval → completed / failed / rejected / cancelled), ordered agent
 > execution with structured output propagation, tool-permission enforcement, automatic step retries,
 > retry of failed runs, human approval/rejection by project editors, cancellation, audit, and restart
-> recovery.
+> recovery. **Phase 3.1** hardening: non-forgeable client IPs (trusted-proxy policy), database-backed
+> registration throttling, active-run quotas with fair scheduling, archive/cancel/retry reliability fixes,
+> fail-fast production settings, and a nonce-based Content-Security-Policy (see [SECURITY.md](SECURITY.md)).
 > Built on Phase 2: Real auth (Argon2id, server-side sessions,
 > CSRF/Origin checks, rate limiting), PostgreSQL with Alembic migrations, workspace/project/member
 > management with tenant isolation, audit logging, a functional dashboard, and the forge-control
@@ -41,7 +43,7 @@ cd C:\Users\user\Desktop\ForgeOS
 This installs project-local dependencies (`.venv`, `node_modules`), then runs
 `scripts/db_setup.py`, which **prompts for a PostgreSQL admin login** (never echoed or stored) and creates
 only the dedicated role `forgeos_app` and databases `forgeos` / `forgeos_test`. It generates the app
-password and session secret into the git-ignored `.env`, then applies migrations.
+password into the git-ignored `.env`, then applies migrations.
 
 ## Daily use
 
@@ -96,7 +98,7 @@ retrying need the **editor** role. Approvals, rejections, cancellations and retr
 
 | Method & path | Purpose |
 |---|---|
-| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`); 429 when the project already has `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` (default 5) runs queued or running (also applies to retry and to approvals that re-queue a run) |
+| `POST /projects/{id}/runs` | Start a run (`workflow_key`, `task`); 429 when an active-run quota (per project, workspace, user or global; see [operations](docs/operations.md)) is full. The same quotas apply to retry and to approvals that re-queue a run |
 | `GET /projects/{id}/runs?before=&limit=` | Run history for a project, newest first; keyset paging (`before` = last run id of the previous page, `limit` 1–100, default 50) |
 | `GET /runs/{id}` | Run detail with steps |
 | `GET /runs/{id}/steps/{step_key}` | One step's output, error and attempts |

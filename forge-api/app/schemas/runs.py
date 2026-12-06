@@ -76,6 +76,8 @@ class RunDetailOut(RunSummaryOut):
     current_step_index: int
     decision: dict[str, Any] | None
     cancel_requested: bool
+    #: How many times a failed run may be retried in total (compare with ``retry_count``).
+    retry_limit: int
     role: str
     steps: list[StepOut]
     approvals: list[ApprovalRecordOut]

@@ -10,6 +10,7 @@ import type { DisplayField } from '@/lib/runs';
 import {
   canActOnRuns,
   canRetry,
+  retryLimitReached,
   formatDuration,
   inputFields,
   outputFields,
@@ -371,7 +372,15 @@ export function RetryRunButton({
 }) {
   const [error, setError] = useState<string>();
   const { pending, run: mutate } = useMutation();
-  if (!canRetry(run) || projectArchived) return null;
+  if (projectArchived) return null;
+  if (run.status === 'failed' && canActOnRuns(run.role) && retryLimitReached(run)) {
+    return (
+      <p className="text-xs text-zinc-500">
+        Retry limit reached ({run.retry_limit}). Start a new run to try again.
+      </p>
+    );
+  }
+  if (!canRetry(run)) return null;
 
   async function retry() {
     setError(undefined);

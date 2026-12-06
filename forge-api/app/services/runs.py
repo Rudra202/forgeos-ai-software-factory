@@ -1,7 +1,8 @@
 """Workflow run operations with authorization and audit.
 
 * Reading a run or its logs: any member of the project's workspace (others get 404).
-* Starting, approving, rejecting, cancelling: editor or owner.
+* Starting, approving, rejecting, cancelling, retrying: editor or owner.
+* Everything that queues work (start, retry, an approval that resumes a run) passes ``run_quotas.admit``.
 * Approvals are recorded against a real user; nothing in forge-control can approve.
 """
 
@@ -12,11 +13,12 @@ import uuid
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Conflict, Forbidden, NotFound, TooManyRequests
+from app.core.config import Settings
+from app.core.errors import Conflict, Forbidden, NotFound
 from app.models import ROLE_RANK, TERMINAL_RUN_STATUSES, Approval, Project, RunEvent, StepRun, User, WorkflowRun
 from app.repositories import runs as repo
 from app.repositories.runs import RunAccess
-from app.services import audit
+from app.services import audit, run_quotas
 from app.services.run_dispatcher import RunDispatcher
 from app.services.tenancy import project_access
 
@@ -44,33 +46,28 @@ async def _run_access_project_first(db: AsyncSession, user: User, run_id: uuid.U
     return await run_access(db, user, run_id, "editor", lock=True)
 
 
-async def _enforce_active_limit(db: AsyncSession, project_id: uuid.UUID, max_active: int) -> None:
-    """Refuse to queue more work while the project already has ``max_active`` runs queued or running.
-
-    Locks the project row first, so concurrent starts/retries can't both slip under the limit.
-    """
-    await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
-    active = await db.scalar(
-        select(func.count()).select_from(WorkflowRun)
-        .where(WorkflowRun.project_id == project_id, WorkflowRun.status.in_(("queued", "running")))
-    )
-    if active >= max_active:
-        raise TooManyRequests(
-            f"This project already has {active} workflow runs queued or running (limit {max_active}). "
-            "Wait for one to finish or cancel one.", retry_after=30)
+async def _admit(db: AsyncSession, run_or_project: WorkflowRun | Project, *, workspace_id: uuid.UUID,
+                 user_id: uuid.UUID | None, settings: Settings) -> None:
+    project_id = run_or_project.project_id if isinstance(run_or_project, WorkflowRun) else run_or_project.id
+    await run_quotas.admit(db, run_quotas.Admission(project_id=project_id, workspace_id=workspace_id,
+                                                    user_id=user_id), settings)
 
 
 async def start_run(
     db: AsyncSession, user: User, project_id: uuid.UUID, *, workflow_key: str, task: str,
     dispatcher: RunDispatcher, provider_name: str, provider_simulated: bool, ip: str | None,
-    max_active: int,
+    settings: Settings,
 ) -> WorkflowRun:
     access = await project_access(db, user, project_id, "editor")
-    if access.project.status != "active":
-        raise Conflict("Archived projects cannot start workflow runs")
-    await _enforce_active_limit(db, project_id, max_active)
     if workflow_key not in dispatcher.registries.workflows:
         raise NotFound(f"Unknown workflow '{workflow_key}'")
+    # Lock the project (order: project -> admission lock) and re-read its status, so a concurrent archive
+    # either happens first (we refuse) or waits for this run to exist (and then cancels it).
+    await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
+    await db.refresh(access.project)
+    if access.project.status != "active":
+        raise Conflict("Archived projects cannot start workflow runs")
+    await _admit(db, access.project, workspace_id=access.project.workspace_id, user_id=user.id, settings=settings)
     definition = dispatcher.registries.workflows.get(workflow_key)
 
     run = WorkflowRun(
@@ -94,7 +91,7 @@ async def start_run(
 
 async def decide(
     db: AsyncSession, user: User, run_id: uuid.UUID, *, step_key: str, approve: bool, comment: str,
-    dispatcher: RunDispatcher, ip: str | None, max_active: int,
+    dispatcher: RunDispatcher, ip: str | None, settings: Settings,
 ) -> WorkflowRun:
     access = await _run_access_project_first(db, user, run_id)
     run = access.run
@@ -113,8 +110,8 @@ async def decide(
         raise Conflict("That step is not awaiting approval")
 
     if approve and run.current_step_index < len(steps):
-        # Approval re-queues the run, so it counts against the cap like start and retry.
-        await _enforce_active_limit(db, run.project_id, max_active)
+        # Approval re-queues the run, so it passes the same quotas as start and retry.
+        await _admit(db, run, workspace_id=workspace_id, user_id=run.created_by, settings=settings)
 
     decision = "approved" if approve else "rejected"
     db.add(Approval(run_id=run.id, step_run_id=step.id, user_id=user.id, decision=decision, comment=comment))
@@ -146,6 +143,8 @@ async def cancel(db: AsyncSession, user: User, run_id: uuid.UUID, *, ip: str | N
     workspace_id = await _workspace_of(db, run)
     if run.status in TERMINAL_RUN_STATUSES:
         raise Conflict(f"Run already finished (status: {run.status})")
+    if run.status == "running" and run.cancel_requested:
+        return run  # already requested: repeating the request changes nothing and records nothing twice
     if run.status == "running":
         # The worker stops before the next step; the current agent call is allowed to finish.
         run.cancel_requested = True
@@ -165,12 +164,13 @@ async def cancel(db: AsyncSession, user: User, run_id: uuid.UUID, *, ip: str | N
 
 
 async def retry(db: AsyncSession, user: User, run_id: uuid.UUID, *, dispatcher: RunDispatcher,
-                ip: str | None, max_active: int) -> WorkflowRun:
+                ip: str | None, settings: Settings) -> WorkflowRun:
     """Re-queue a failed run from the step where it stopped.
 
     Steps before ``current_step_index`` keep their results (including approvals); the failed or
     interrupted step and everything after it are reset to ``pending``. Only ``failed`` runs qualify:
-    rejected and cancelled runs reflect a human decision and must be started afresh.
+    rejected and cancelled runs reflect a human decision and must be started afresh. A run may be
+    retried at most ``max_run_retries`` times, which also bounds how much its event log can grow.
     """
     access = await _run_access_project_first(db, user, run_id)
     run = access.run
@@ -181,6 +181,8 @@ async def retry(db: AsyncSession, user: User, run_id: uuid.UUID, *, dispatcher: 
         raise Conflict("Archived projects cannot retry workflow runs")
     if run.status != "failed":
         raise Conflict(f"Only failed runs can be retried (status: {run.status})")
+    if run.retry_count >= settings.max_run_retries:
+        raise Conflict(f"Retry limit reached ({settings.max_run_retries}); start a new run instead")
     if run.workflow_key not in dispatcher.registries.workflows:
         raise Conflict(f"Workflow '{run.workflow_key}' is no longer registered")
     # Same guard as the dispatcher: persisted step rows must still match the definition, or the
@@ -188,7 +190,7 @@ async def retry(db: AsyncSession, user: User, run_id: uuid.UUID, *, dispatcher: 
     definition = dispatcher.registries.workflows.get(run.workflow_key)
     if [s.key for s in definition.steps] != [st.step_key for st in await repo.list_steps(db, run.id)]:
         raise Conflict("Workflow definition changed since this run was created; start a new run")
-    await _enforce_active_limit(db, run.project_id, max_active)
+    await _admit(db, run, workspace_id=workspace_id, user_id=run.created_by, settings=settings)
     from_index = run.current_step_index
     await db.execute(
         update(StepRun).where(StepRun.run_id == run.id, StepRun.position >= from_index)

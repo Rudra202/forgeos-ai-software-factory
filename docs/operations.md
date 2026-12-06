@@ -1,4 +1,4 @@
-# Operating ForgeOS locally (Phase 3)
+# Operating ForgeOS locally (Phase 3.1)
 
 Windows / PowerShell, from `C:\Users\user\Desktop\ForgeOS`. These commands only use the dedicated `forgeos`
 (development) and `forgeos_test` (tests) databases. They never touch any other database or PostgreSQL
@@ -64,7 +64,26 @@ afterwards completes the run.
 | `FORGE_DECISION_ENGINE` | `rules` | `rules`, `mock` or `jev` |
 | `FORGE_DECISION_TIMEOUT_SECONDS` | `5.0` | Hard timeout for the primary decision engine before rules answer |
 | `FORGE_JEV_BASE_URL` / `FORGE_JEV_API_KEY` | unset | JEV adapter settings (see [jev-integration.md](jev-integration.md)) |
-| `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` | `5` | Runs `queued` or `running` at once per project. Starting, retrying, or approving a step that resumes later steps returns **429** with `Retry-After: 30` above it. Approving the final step (completes the run) isn't limited |
+| `FORGE_ENV` | `development` | `production` enables `Secure`/`__Host-` cookies, disables API docs and refuses to start with unsafe settings (see SECURITY.md) |
+| `FORGE_ALLOWED_ORIGINS` | localhost:3000 (dev only) | Browser origins allowed to send state-changing requests (JSON list). **Required, HTTPS and non-local in production** |
+| `FORGE_TRUSTED_PROXIES` | `[]` | Proxies (IPs/CIDRs) whose `X-Forwarded-For` is honoured. Leave empty unless an edge proxy overwrites/appends the client address (SECURITY.md, *Client IP and trusted proxies*) |
+| `FORGE_SESSION_TTL_HOURS` | `168` | Session lifetime; at most 720 in production |
+| `FORGE_LOGIN_MAX_FAILURES` / `FORGE_LOGIN_MAX_FAILURES_PER_IP` / `FORGE_LOGIN_WINDOW_SECONDS` | `10` / `50` / `300` | Failed-login limits per email and per client IP (in-process) |
+| `FORGE_REGISTER_MAX_PER_IP` / `FORGE_REGISTER_MAX_GLOBAL` / `FORGE_REGISTER_WINDOW_SECONDS` | `20` / `200` / `3600` | Registration attempts per client IP and across all clients (database-backed) |
+| `FORGE_MEMBER_LOOKUP_MAX_FAILURES` / `FORGE_MEMBER_LOOKUP_WINDOW_SECONDS` | `20` / `3600` | Failed add-member lookups per user (database-backed) |
+| `FORGE_RUN_WORKERS` | `2` | Worker threads executing runs in the API process |
+| `FORGE_MAX_RUNNING_RUNS_PER_WORKSPACE` | `0` (= workers − 1, min 1) | Runs of one workspace executing at once; keeps a worker free for other workspaces |
+| `FORGE_MAX_ACTIVE_RUNS_PER_PROJECT` | `5` | Runs `queued` or `running` at once per project |
+| `FORGE_MAX_ACTIVE_RUNS_PER_WORKSPACE` | `10` | … per workspace |
+| `FORGE_MAX_ACTIVE_RUNS_PER_USER` | `10` | … per user (the run's creator) |
+| `FORGE_MAX_ACTIVE_RUNS_GLOBAL` | `50` | … across ForgeOS |
+| `FORGE_MAX_RUN_RETRIES` | `3` | Retries allowed per failed run; then 409, start a new run |
+| `FORGE_MAX_EVENTS_PER_RUN` | `5000` | Events kept per run across retries; lifecycle events are always kept |
+
+Every active-run quota applies to starting, retrying, and approving a step that resumes later steps: above any
+of them the API returns **429** with `Retry-After: 30` and names the quota. Approving the final step (which
+completes the run) isn't limited, and paused runs don't count. `FORGE_SECRET_KEY` is no longer used; an
+existing entry in `.env` is ignored and can be deleted.
 
 The dashboard's *Platform mode* panel (`GET /api/v1/platform`) shows the active provider, the decision engine,
 and any fallback reason.
@@ -93,22 +112,50 @@ and any fallback reason.
 
 | Situation | What happens | What to do |
 |---|---|---|
-| API stopped or crashed while a run was `running` | On next startup the run becomes `failed` and its in-flight step `interrupted`, with an explanatory log entry | Open the run and click **Retry** (editor). It resumes at the interrupted step, keeping earlier results and approvals |
-| API stopped with runs `queued` | Re-dispatched automatically on startup | Nothing |
+| API stopped or crashed while a run was `running` | On next startup the run becomes `failed` and its in-flight step `interrupted`, with an explanatory log entry. If cancellation had been requested, the run becomes `cancelled` instead | Open the run and click **Retry** (editor). It resumes at the interrupted step, keeping earlier results and approvals |
+| API stopped with runs `queued` | They stay queued in the database and are claimed again once the API is up | Nothing |
+| Run stays `queued` while the API is up | Its workspace is at `FORGE_MAX_RUNNING_RUNS_PER_WORKSPACE`, or all workers are busy; it starts when one frees up. Queued runs of archived projects never start (archiving cancels them) | Wait, or cancel it |
+| 429 when starting, retrying or approving | An active-run quota is full; the message names it | Wait for runs to finish or cancel some; or raise the quota |
+| 409 "Retry limit reached" | The run used `FORGE_MAX_RUN_RETRIES` retries | Start a new run |
+| 429 on register / add member | Registration or member-lookup limit (database-backed, survives restarts) | Wait for `Retry-After`; to clear in development only, delete the relevant recent `auth.register*` / `workspace.member_lookup_failed` rows from `audit_logs` |
+| API refuses to start: "unsafe production settings" | `FORGE_ENV=production` with a missing/unsafe setting (named in the message) | Fix the named settings |
 | Run `waiting_for_approval` across a restart | Stays paused; approvals are in the database | Approve or reject as normal |
 | Agent or provider error | Step retried up to its `max_retries`, then the run is `failed` with the error | Fix the cause (e.g. provider key), then **Retry** |
 | Workflow definition changed since the run started | Retry or resume fails with "Workflow definition changed…" | Start a new run |
 | Run stuck `running` while the API is up | Shouldn't happen: worker exceptions mark the run `failed` | Restart the API; recovery marks it `failed`, then retry |
-| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0004 (head)`) |
+| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0005 (head)`) |
 
 Rejected and cancelled runs are human decisions and can't be retried; start a new run instead.
 
 Deleting a project is refused (409) while any of its runs is `running`; wait for it to pause or finish, or cancel
 it. Queued, paused and finished runs are deleted with the project, along with their steps, events and approvals.
-Archived projects can't start, approve or retry runs, but paused runs there can still be rejected or cancelled.
+## Workflow run states
+
+| Status | Meaning | Allowed actions (editor/owner) |
+|---|---|---|
+| `queued` | Waiting for a worker | cancel → `cancelled` |
+| `running` | A worker is executing steps | cancel → stays `running` with `cancel_requested`; stops before the next step (or after the final one) and ends `cancelled` |
+| `waiting_for_approval` | Paused at a `requires_approval` step; uses no worker or quota | approve → `queued` (or `completed` at the last step); reject (comment required) → `rejected`; cancel → `cancelled` |
+| `failed` | A step failed, the run crashed, or the API stopped mid-run | retry → `queued` (resumes at the failed step; at most `FORGE_MAX_RUN_RETRIES` times) |
+| `completed`, `rejected`, `cancelled` | Terminal | none (409) |
+
+Every other combination is refused with 409 and changes nothing (the full matrix is regression-tested in
+`forge-api/tests/test_run_hardening.py`). Repeating a cancel on a run that is already stopping is a no-op.
+
+**Archiving a project** cancels its queued runs, asks its running runs to stop (they end `cancelled`), and keeps
+paused runs paused. Archived projects can't start, approve or retry runs, but paused runs there can still be
+rejected or cancelled.
 
 ### Why only one API process
 
-The dispatcher is a thread pool inside the API process, and recovery runs at startup. A second process would
-mark the first one's live runs as `failed`. Multi-process deployment needs a separate worker with a durable
-queue and leases, which is future work.
+Run workers are threads inside the API process. The queue itself is the database, so claims are atomic and a
+run can never execute twice, but startup recovery assumes no other process is executing runs: a second process
+would mark the first one's live runs as interrupted. The login limiter is also per process. Multi-process
+deployment needs worker leases (heartbeats) instead of startup recovery, which is future work.
+
+### Deployment assumptions (production)
+
+- A TLS-terminating edge proxy in front of forge-ui that overwrites or appends `X-Forwarded-For` and sets
+  `X-Forwarded-Proto: https`; then `FORGE_TRUSTED_PROXIES` lists the proxies between it and the API.
+- forge-api reachable only from forge-ui (bind to `127.0.0.1` or a private network), never directly by browsers.
+- `FORGE_ENV=production`, explicit HTTPS `FORGE_ALLOWED_ORIGINS`, and exactly one API process.

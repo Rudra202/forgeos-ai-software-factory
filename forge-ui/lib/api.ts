@@ -269,6 +269,8 @@ export interface RunDetail extends RunSummary {
   current_step_index: number;
   decision: RunDecision | null;
   cancel_requested: boolean;
+  /** Total retries the API allows for one run (compare with `retry_count`). */
+  retry_limit: number;
   role: Role;
   steps: RunStep[];
   approvals: ApprovalRecord[];

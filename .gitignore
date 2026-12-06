@@ -25,6 +25,8 @@ out/
 next-env.d.ts
 *.tsbuildinfo
 .pnpm-store/
+# Written and re-written by `next dev` (Next.js-managed agent instructions); not project documentation.
+forge-ui/AGENTS.md
 
 # --- Databases / generated data ---
 *.db

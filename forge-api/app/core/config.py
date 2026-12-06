@@ -1,18 +1,35 @@
 """Server-side settings, read from ``FORGE_*`` environment variables or the repo-root ``.env``.
 
 Secrets are typed ``SecretStr`` so they are masked in reprs and logs. Nothing here is sent to the browser.
+
+Development and production differ deliberately:
+
+* Field validators below run in every environment and reject malformed values (bad origins, bad
+  proxy networks, non-positive limits).
+* ``production_problems`` lists settings that are acceptable for local development but unsafe in
+  production (localhost origins, missing database, implicit defaults). ``app.main.create_app`` refuses
+  to start in production while any problem remains; nothing silently falls back to a dev default.
 """
 
 from __future__ import annotations
 
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+DEV_ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"}
+
+
+def _is_local_host(host: str) -> bool:
+    return host in _LOCAL_HOSTS or host.endswith(".localhost")
 
 
 class Settings(BaseSettings):
@@ -22,16 +39,34 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     #: Used only by the automated test suite; must point at a database whose name ends in "_test".
     test_database_url: SecretStr | None = None
-    secret_key: SecretStr | None = None
 
-    #: Browser origins allowed to make state-changing requests (CSRF/Origin validation).
-    allowed_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
-    #: Peers whose X-Forwarded-For header is trusted (the local Next.js proxy).
-    trusted_proxies: list[str] = ["127.0.0.1", "::1"]
+    #: Browser origins allowed to make state-changing requests (CSRF/Origin validation). The default is
+    #: for local development only; production must set it explicitly (https, non-local).
+    allowed_origins: list[str] = DEV_ALLOWED_ORIGINS
+    #: Proxies (IP addresses or CIDR networks) whose ``X-Forwarded-For`` header is honoured. Empty by
+    #: default: the client IP is the TCP peer and X-Forwarded-For is ignored. Only list a proxy when an
+    #: edge proxy in front of it overwrites or appends the real client address (see SECURITY.md).
+    trusted_proxies: list[str] = []
 
     session_ttl_hours: int = 168
+
+    #: Failed logins allowed per email within the window (per process; see SECURITY.md).
     login_max_failures: int = 10
+    #: Failed logins allowed per client IP within the window. Higher than the per-email limit because
+    #: every client behind an untrusted proxy shares one IP bucket.
+    login_max_failures_per_ip: int = 50
     login_window_seconds: int = 300
+
+    #: Registration attempts (successful or refused) per client IP within the window.
+    register_max_per_ip: int = 20
+    #: Registration attempts across all clients within the window (automated sign-up protection).
+    register_max_global: int = 200
+    register_window_seconds: int = 3600
+
+    #: Failed "add member" lookups (unknown email) one user may make within the window. Bounds how
+    #: fast an account can probe which emails are registered.
+    member_lookup_max_failures: int = 20
+    member_lookup_window_seconds: int = 3600
 
     llm_provider: str = "mock"
     llm_api_key: SecretStr | None = None
@@ -46,9 +81,63 @@ class Settings(BaseSettings):
     execution_mode: Literal["disabled", "static", "docker"] = "disabled"
     #: Background threads executing workflow runs in this API process.
     run_workers: int = 2
-    #: Queued + running runs allowed per project at once (each run makes LLM calls and occupies a worker).
-    #: Runs paused for approval don't count. Starting more returns 429.
+    #: Runs of one workspace that may execute at the same time. Default: all workers but one, so another
+    #: workspace always finds a free worker. 0 means "use the default".
+    max_running_runs_per_workspace: int = 0
+
+    # Active (queued + running) run quotas. Runs paused for approval don't count. Exceeding one returns 429.
     max_active_runs_per_project: int = 5
+    max_active_runs_per_workspace: int = 10
+    max_active_runs_per_user: int = 10
+    max_active_runs_global: int = 50
+
+    #: Times one run may be retried after failing; afterwards a new run must be started.
+    max_run_retries: int = 3
+    #: Events stored per run (all attempts together). Further non-lifecycle events are dropped.
+    max_events_per_run: int = 5000
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _check_origins(cls, value: list[str]) -> list[str]:
+        cleaned = []
+        for origin in value:
+            parts = urlsplit(origin.strip())
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise ValueError(f"allowed origin must be http(s)://host[:port], got {origin!r}")
+            if parts.path not in ("", "/") or parts.query or parts.fragment or parts.username or parts.password:
+                raise ValueError(f"allowed origin must not contain a path, query or credentials: {origin!r}")
+            cleaned.append(f"{parts.scheme}://{parts.netloc}".lower())
+        return cleaned
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _check_proxies(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            try:
+                ipaddress.ip_network(entry.strip(), strict=False)
+            except ValueError:
+                raise ValueError(f"trusted proxy must be an IP address or CIDR network, got {entry!r}") from None
+        return [e.strip() for e in value]
+
+    @field_validator(
+        "session_ttl_hours", "login_max_failures", "login_max_failures_per_ip", "login_window_seconds",
+        "register_max_per_ip", "register_max_global", "register_window_seconds", "member_lookup_max_failures",
+        "member_lookup_window_seconds", "run_workers", "max_active_runs_per_project",
+        "max_active_runs_per_workspace", "max_active_runs_per_user", "max_active_runs_global",
+        "max_events_per_run",
+    )
+    @classmethod
+    def _positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("max_run_retries", "max_running_runs_per_workspace")
+    @classmethod
+    def _non_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must not be negative")
+        return value
 
     @property
     def cookie_secure(self) -> bool:
@@ -58,6 +147,36 @@ class Settings(BaseSettings):
     def session_cookie_name(self) -> str:
         # The __Host- prefix makes browsers enforce Secure, Path=/ and no Domain attribute.
         return "__Host-forge_session" if self.cookie_secure else "forge_session"
+
+    @property
+    def running_runs_per_workspace(self) -> int:
+        """Effective per-workspace execution cap (never above the worker count)."""
+        if self.max_running_runs_per_workspace:
+            return min(self.max_running_runs_per_workspace, self.run_workers)
+        return max(1, self.run_workers - 1)
+
+    def production_problems(self) -> list[str]:
+        """Why these settings are unsafe for ``env=production`` (empty list = OK). Never includes secret values."""
+        if self.env != "production":
+            return []
+        problems = []
+        if self.database_url is None:
+            problems.append("FORGE_DATABASE_URL must be set")
+        if "allowed_origins" not in self.model_fields_set:
+            problems.append("FORGE_ALLOWED_ORIGINS must be set explicitly (the default is for local development)")
+        if not self.allowed_origins:
+            problems.append("FORGE_ALLOWED_ORIGINS must list at least one origin")
+        for origin in self.allowed_origins:
+            parts = urlsplit(origin)
+            if parts.scheme != "https":
+                problems.append(f"allowed origin {origin} must use https in production")
+            if parts.hostname and _is_local_host(parts.hostname):
+                problems.append(f"allowed origin {origin} must not be a local address in production")
+        if self.session_ttl_hours > 720:
+            problems.append("FORGE_SESSION_TTL_HOURS must be at most 720 (30 days) in production")
+        if any(ipaddress.ip_network(p, strict=False).prefixlen == 0 for p in self.trusted_proxies):
+            problems.append("FORGE_TRUSTED_PROXIES must not trust every address (0.0.0.0/0 or ::/0)")
+        return problems
 
 
 @lru_cache

@@ -123,7 +123,8 @@ def test_production_cookie_is_secure_host_prefixed(test_db_url, clean_db) -> Non
     from app.core.config import Settings
     from app.main import create_app
 
-    settings = Settings(_env_file=None, env="production", database_url=test_db_url)
+    settings = Settings(_env_file=None, env="production", database_url=test_db_url,
+                        allowed_origins=["https://forge.example.com"])
     with TestClient(create_app(settings), base_url="https://testserver", headers={"X-Forge-Request": "1"}) as c:
         res = register(c, "prod@example.com")
     cookie = res.headers["set-cookie"]

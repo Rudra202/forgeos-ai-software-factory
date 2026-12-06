@@ -51,15 +51,19 @@ run `retry_count` / `last_retried_at`; additive, nullable or defaulted) and `000
 
 ### Flow
 
-1. `POST /api/v1/projects/{id}/runs`: the API checks the session and editor membership, then creates
-   the run and its `step_runs` as `queued`/`pending`, audits `run.start` and submits the run to the
-   in-process `RunDispatcher`.
-2. A dispatcher worker claims the run atomically (`UPDATE … WHERE status='queued'`), builds an
+1. `POST /api/v1/projects/{id}/runs`: the API checks the session and editor membership, locks the project,
+   passes the active-run quotas (`app/services/run_quotas.py`: project, workspace, user, global, under an
+   advisory lock), then creates the run and its `step_runs` as `queued`/`pending`, audits `run.start` and
+   wakes the in-process `RunDispatcher`.
+2. The database is the queue. A dispatcher worker claims the fairest queued run atomically (under the
+   scheduler advisory lock: the workspace with the fewest runs executing first, oldest first, never more than
+   `FORGE_MAX_RUNNING_RUNS_PER_WORKSPACE` per workspace, never an archived project's run;
+   `UPDATE … WHERE status='queued'`), builds an
    `ExecutionContext` (event sink, provider, decision engine, runner), classifies the task once and
    calls the forge-control `WorkflowEngine` from `current_step_index`, passing earlier step results.
 3. The engine runs steps in order. Each step's input and output are validated, tools are limited to the
    agent's permissions, and failed steps retry when the step allows it. Cancellation is checked
-   between steps.
+   between steps and after the last one; finishing a run is also conditional on `cancel_requested`.
 4. A `requires_approval` step pauses the run (`waiting_for_approval`). An editor approves, which
    re-queues the run at the next step, or rejects, which needs a comment and ends the run as `rejected`.
    Agents can never request or grant approval. If a cancel arrives while that step's agent is
@@ -73,20 +77,23 @@ queued → running → waiting_for_approval → (approve) queued … → complet
 failed → (retry) queued      # resumes at the failed step; earlier results/approvals kept
 ```
 
-`completed`, `rejected` and `cancelled` are final. `failed` is final unless an editor retries it.
-Rejected and cancelled runs are human decisions and are never retried; start a new run instead.
+`completed`, `rejected` and `cancelled` are final. `failed` is final unless an editor retries it, at most
+`FORGE_MAX_RUN_RETRIES` times. Rejected and cancelled runs are human decisions and are never retried; start a
+new run instead. Archiving a project cancels its queued runs and stops its running runs. The full
+status × action matrix is in [operations.md](operations.md#workflow-run-states).
 
 ### Restart recovery
 
-On startup the dispatcher's `recover()` marks every run still `running` as `failed` and marks its
-in-flight step `interrupted`, logging why. It then re-submits every `queued` run. Interrupted runs are
+On startup, before any worker exists, the dispatcher's `recover()` marks every run still `running` as
+`failed` (or `cancelled`, if cancellation had been requested) and marks its in-flight step `interrupted`,
+logging why. Queued runs simply stay in the database queue and are claimed again. Interrupted runs are
 visible in the UI and can be retried; work is never silently resumed mid-step.
 
 ### Limitation: single API process (POC)
 
-The dispatcher is a thread pool inside the FastAPI process. Run exactly one API process. With several,
-each would run recovery at startup and could mark another process's live runs as failed. Moving to a
-separate worker with a durable queue and leases is future work.
+Run workers are threads inside the FastAPI process; the queue is the database. Run exactly one API process.
+With several, each would run recovery at startup and could mark another process's live runs as failed.
+Worker leases (heartbeats) instead of startup recovery are future work.
 
 ### Later (Phase 4)
 

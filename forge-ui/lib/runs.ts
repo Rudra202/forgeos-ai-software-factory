@@ -25,9 +25,16 @@ export function canCancel(run: Pick<RunDetail, 'status' | 'role' | 'cancel_reque
   return canActOnRuns(run.role) && !isTerminal(run.status) && !run.cancel_requested;
 }
 
+type RetryInfo = Pick<RunDetail, 'status' | 'role'> & Partial<Pick<RunDetail, 'retry_count' | 'retry_limit'>>;
+
+/** True once a run has used every retry the API allows (it then answers 409; start a new run instead). */
+export function retryLimitReached(run: Partial<Pick<RunDetail, 'retry_count' | 'retry_limit'>>): boolean {
+  return run.retry_limit !== undefined && run.retry_count !== undefined && run.retry_count >= run.retry_limit;
+}
+
 /** Retry resumes a failed run in place (POST /runs/{id}/retry; the API answers 409 for any other status). */
-export function canRetry(run: Pick<RunDetail, 'status' | 'role'>): boolean {
-  return canActOnRuns(run.role) && run.status === 'failed';
+export function canRetry(run: RetryInfo): boolean {
+  return canActOnRuns(run.role) && run.status === 'failed' && !retryLimitReached(run);
 }
 
 /** Poll intervals (ms). Runs waiting for a human change only when someone acts, so they are polled slowly. */

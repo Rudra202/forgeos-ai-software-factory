@@ -10,8 +10,8 @@ What it does:
     password, plus databases ``forgeos`` and ``forgeos_test`` owned by it — only if missing.
   * Sends the server a SCRAM-SHA-256 *verifier*, never the plaintext password, so it cannot appear
     in server logs.
-  * Writes FORGE_DATABASE_URL / FORGE_TEST_DATABASE_URL / FORGE_SECRET_KEY to the git-ignored .env,
-    adding missing keys only (never overwriting).
+  * Writes FORGE_DATABASE_URL / FORGE_TEST_DATABASE_URL to the git-ignored .env, adding missing keys
+    only (never overwriting).
 
 It never drops, alters or reuses any existing database or role. If state is ambiguous (e.g. the role
 exists but no local credentials exist), it stops and explains.
@@ -164,7 +164,6 @@ def run(status: dict, admin_user: str | None = None, no_admin_password: bool = F
     added = append_env({
         "FORGE_DATABASE_URL": app_url(password, "forgeos"),
         "FORGE_TEST_DATABASE_URL": app_url(password, "forgeos_test"),
-        "FORGE_SECRET_KEY": secrets.token_urlsafe(48),
     })
     status["env_keys_added"] = added
 

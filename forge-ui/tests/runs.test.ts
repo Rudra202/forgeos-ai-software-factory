@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { apiRequest } from '../lib/api';
-import { canActOnRuns, canCancel, canRetry, formatDuration, inputFields, isActive, retrySummary, isTerminal, outputFields, runStatusLabel, runStatusTone, stepStatusLabel, stepStatusTone } from '../lib/runs';
+import { canActOnRuns, canCancel, canRetry, formatDuration, inputFields, isActive, retryLimitReached, retrySummary, isTerminal, outputFields, runStatusLabel, runStatusTone, stepStatusLabel, stepStatusTone } from '../lib/runs';
 
 describe('run status helpers', () => {
   it('classifies terminal and active states', () => {
@@ -70,6 +70,15 @@ describe('run permissions', () => {
     for (const status of ['queued', 'running', 'waiting_for_approval', 'completed', 'cancelled', 'rejected'] as const) {
       expect(canRetry({ status, role: 'owner' })).toBe(false);
     }
+  });
+
+  it('stops offering retry once the retry limit is used up', () => {
+    expect(canRetry({ status: 'failed', role: 'owner', retry_count: 2, retry_limit: 3 })).toBe(true);
+    expect(canRetry({ status: 'failed', role: 'owner', retry_count: 3, retry_limit: 3 })).toBe(false);
+    expect(canRetry({ status: 'failed', role: 'owner', retry_count: 0, retry_limit: 0 })).toBe(false);
+    expect(retryLimitReached({ retry_count: 3, retry_limit: 3 })).toBe(true);
+    expect(retryLimitReached({ retry_count: 1, retry_limit: 3 })).toBe(false);
+    expect(retryLimitReached({})).toBe(false); // older API responses without the field
   });
 
   it('offers cancel only while the run can still change', () => {

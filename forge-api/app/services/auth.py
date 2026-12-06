@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import locks
 from app.core.config import Settings
 from app.core.errors import Conflict, TooManyRequests, Unauthorized
 from app.models import User, UserSession, Workspace, WorkspaceMember
 from app.models.base import utcnow
 from app.repositories import identity as repo
+from app.security import attempt_limits
 from app.security.passwords import hash_password, needs_rehash, verify_password
 from app.security.rate_limit import LoginRateLimiter
 from app.security.tokens import hash_token, new_session_token
@@ -20,6 +23,9 @@ from app.services import audit
 
 # Throttle last_seen_at writes so every request doesn't update the row.
 _LAST_SEEN_RESOLUTION = timedelta(minutes=5)
+#: Audit actions that count as registration attempts.
+REGISTRATION_ACTIONS = ("auth.register", "auth.register_refused")
+REGISTRATION_THROTTLED = "Too many registration attempts. Try again later."
 
 
 @dataclass(frozen=True)
@@ -48,12 +54,33 @@ def _new_session(db: AsyncSession, user: User, client: ClientInfo, settings: Set
     return token
 
 
+async def _registration_wait(db: AsyncSession, client: ClientInfo, settings: Settings) -> int | None:
+    """Seconds until this client may try to register again, or None. Checks the per-IP, then the global limit."""
+    common = {"actions": REGISTRATION_ACTIONS, "window_seconds": settings.register_window_seconds}
+    return (await attempt_limits.retry_after(db, limit=settings.register_max_per_ip, ip=client.ip, **common)
+            or await attempt_limits.retry_after(db, limit=settings.register_max_global, **common))
+
+
 async def register(
     db: AsyncSession, *, email: str, password: str, display_name: str, client: ClientInfo, settings: Settings
 ) -> AuthResult:
+    # Cheap pre-check first, so a throttled client can't make us spend an Argon2 hash.
+    if (wait := await _registration_wait(db, client, settings)) is not None:
+        raise TooManyRequests(REGISTRATION_THROTTLED, retry_after=wait)
+    password_hash = await asyncio.to_thread(hash_password, password)
+
+    # Authoritative check under a lock held until commit: concurrent sign-ups are serialised, so they
+    # can't all pass the count together. Every attempt that gets this far is recorded in the audit log.
+    await locks.advisory_xact_lock(db, locks.REGISTRATION)
+    if (wait := await _registration_wait(db, client, settings)) is not None:
+        raise TooManyRequests(REGISTRATION_THROTTLED, retry_after=wait)
     if await repo.get_user_by_email(db, email) is not None:
+        audit.record(db, "auth.register_refused", actor_id=None, ip=client.ip, details={"reason": "email_in_use"})
+        await db.commit()
+        # Registration necessarily reveals that an email is taken (there is no email-verification flow);
+        # the attempt limits above bound how fast that can be probed. See SECURITY.md.
         raise Conflict("An account with this email already exists")
-    user = User(email=email, display_name=display_name, password_hash=hash_password(password))
+    user = User(email=email, display_name=display_name, password_hash=password_hash)
     db.add(user)
     try:
         await db.flush()

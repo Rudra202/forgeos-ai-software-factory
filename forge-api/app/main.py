@@ -39,9 +39,15 @@ def _secret(value) -> str | None:
     return value.get_secret_value() if value is not None else None
 
 
+class UnsafeConfiguration(RuntimeError):
+    """Raised at startup when production settings are unsafe. Lists setting names, never their values."""
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     is_prod = settings.env == "production"
+    if problems := settings.production_problems():
+        raise UnsafeConfiguration("Refusing to start with unsafe production settings: " + "; ".join(problems))
 
     # forge-control wiring (built once; registries are validated at construction).
     registries = build_default_registries()
@@ -51,6 +57,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.decision_engine, jev_base_url=settings.jev_base_url, jev_api_key=_secret(settings.jev_api_key),
         timeout_s=settings.decision_timeout_seconds,
     )
+    if is_prod and provider_selection.fallback_reason:
+        # A production deployment that asked for a real provider must not quietly serve simulated output.
+        raise UnsafeConfiguration(f"LLM provider {provider_selection.requested!r} is unavailable "
+                                  f"({provider_selection.fallback_reason}); refusing to fall back to the mock")
     for sel in (provider_selection, decision_selection):
         if sel.fallback_reason:
             log.warning("Using %s instead of %s: %s", sel.active, sel.requested, sel.fallback_reason)
@@ -67,6 +77,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             decisions=decision_selection.engine,
             # Docker is unvalidated and StaticRunner is not built yet: nothing ever executes code.
             runner=DisabledRunner(), workers=settings.run_workers,
+            max_running_per_workspace=settings.running_runs_per_workspace,
+            max_events_per_run=settings.max_events_per_run,
         )
 
     @asynccontextmanager
@@ -100,7 +112,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.sessionmaker = None
     app.state.active_lifespans = 0
-    app.state.login_limiter = LoginRateLimiter(settings.login_max_failures, settings.login_window_seconds)
+    app.state.login_limiter = LoginRateLimiter(settings.login_max_failures, settings.login_window_seconds,
+                                               ip_max_failures=settings.login_max_failures_per_ip)
     app.state.registries = registries
     app.state.provider_selection = provider_selection
     app.state.decision_selection = decision_selection
