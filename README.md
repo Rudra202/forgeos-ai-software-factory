@@ -2,9 +2,11 @@
 
 A modular, multi-user AI software factory (POC). Developers register, get a personal workspace,
 create projects, invite teammates, and run multi-agent workflows with human approval checkpoints.
-GitHub integration arrives in a later phase.
+Projects can link a GitHub repository and ingest read-only snapshots of it (Phase 4).
 
-> **Status: Phase 3 — persistent workflow execution.** Database-backed workflow runs and step runs
+> **Status: Phase 4 — GitHub integration and repository ingestion** (read-only snapshots; tested with the
+> labelled mock GitHub provider; live GitHub needs App credentials: see
+> [docs/github-integration.md](docs/github-integration.md)). Phase 3 — persistent workflow execution: Database-backed workflow runs and step runs
 > (queued → running → waiting_for_approval → completed / failed / rejected / cancelled), ordered agent
 > execution with structured output propagation, tool-permission enforcement, automatic step retries,
 > retry of failed runs, human approval/rejection by project editors, cancellation, audit, and restart
@@ -74,7 +76,8 @@ Open http://localhost:3000, register, and you land on your dashboard.
 | AI provider | **Mock** by default (`[MOCK]` output, `simulated=true`). Set `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY` for the real adapter; without a key it falls back to the labelled mock |
 | Decision engine | **Rules** (deterministic) by default; `mock` available; `jev` wraps the adapter with timeout + rule fallback (JEV API not yet documented, so rules answer) |
 | Code execution | **Disabled**; nothing is executed |
-| GitHub | **Not connected** |
+| GitHub | **Disabled** by default. `FORGE_GITHUB_PROVIDER=mock` runs the full connect → link → ingest → browse flow on labelled fixtures; `app` uses a real GitHub App (read-only: Contents + Metadata) and is **unverified live** until App credentials are supplied |
+| Repository snapshots | **Real** pipeline: tarball at an exact commit, validated and filtered in memory, stored read-only in PostgreSQL. Nothing from a repository is executed |
 
 The dashboard's *Platform mode* panel shows this live from `GET /api/v1/platform`.
 
@@ -118,5 +121,6 @@ worker with a durable queue is future work.
 ## Docs
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- [GitHub integration & repository ingestion](docs/github-integration.md): App setup, encryption key, API, data model, limits, troubleshooting
 - Phase 3 reports: [progress](PHASE3_PROGRESS.md) · [QA](PHASE3_QA_REPORT.md) · [blockers](PHASE3_BLOCKERS.md)
 - [CONTRIBUTING](CONTRIBUTING.md) · [SECURITY](SECURITY.md)

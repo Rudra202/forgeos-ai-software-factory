@@ -3,8 +3,9 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 
-import { Badge, Breadcrumbs, Button, Card, ErrorState, LoadingState, RoleBadge, formatDate } from '@/components/ui';
+import { Breadcrumbs, Button, Card, ErrorState, LoadingState, RoleBadge, formatDate } from '@/components/ui';
 import { useCatalog } from '@/features/catalog/components';
+import { ProjectRepositoryCard } from '@/features/github/components';
 import { projectsApi } from '@/features/projects/api';
 import { DeleteProjectPanel, ProjectSettingsForm, StatusBadge } from '@/features/projects/components';
 import { runsApi } from '@/features/runs/api';
@@ -61,12 +62,7 @@ export default function ProjectPage() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="flex flex-col gap-6 lg:col-span-2">
-          <Card title="Repository" actions={<Badge>Not connected</Badge>}>
-            <p className="text-sm text-zinc-500">
-              GitHub integration is not connected in this build. Repository connection, code inspection and approved
-              patch application arrive in a later phase.
-            </p>
-          </Card>
+          <ProjectRepositoryCard projectId={p.id} workspaceId={ws.id} role={p.role} projectStatus={p.status} />
           {canEdit && p.status === 'active' && (
             <Card title="Start a workflow" actions={<Link href="/agents" className="text-xs text-indigo-600 hover:underline">View workflows</Link>}>
               {catalog.status === 'loading' && <LoadingState />}

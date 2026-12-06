@@ -155,6 +155,24 @@ one (e.g. encrypting repository tokens).
   `X-Forwarded-Proto: https` from the TLS-terminating proxy).
 - The existing `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy` stay.
 
+## Phase 4 controls: GitHub integration and repository snapshots
+
+Full detail: [docs/github-integration.md](docs/github-integration.md).
+
+| Area | Control |
+|---|---|
+| Least privilege | GitHub App with repository **Contents: read** and **Metadata: read** only; installation tokens are minted with exactly those permissions. No write access, no webhooks, no personal access tokens |
+| Installation trust | The callback's `installation_id` is never trusted on its own: the OAuth `code` is exchanged for a short-lived user token (revoked immediately, never stored) and the installation must be among that user's installations |
+| State | Random, single-use, 10-minute, bound to user and workspace, stored only as SHA-256; consumed atomically before any GitHub call |
+| Redirects | The callback always redirects to a fixed UI path with fixed reason codes; nothing from the request is reflected or used as a target. The UI only follows authorization URLs on github.com or its own callback |
+| Encryption at rest | Installation tokens: AES-256-GCM, key from `FORGE_CREDENTIAL_ENCRYPTION_KEY` (no default; startup fails if GitHub is enabled without a valid key), key ids for rotation, ciphertext bound to its row (associated data). Tampered or foreign ciphertext is rejected and replaced by a fresh token |
+| Token exposure | Never in API responses, logs, audit details, errors or the browser (regression-tested); tokens go only to the configured GitHub API host; tarball redirects must stay on GitHub hosts and drop the Authorization header |
+| Authorization | Membership joins on every query (404 for non-members). Viewer: read snapshots. Editor: discover, link, ingest, retry. Owner: connect, disconnect. A repository is linked only after GitHub confirms the connection's installation can read it; names/URLs are never proof |
+| Archive safety | Never extracted to disk, never executed. Streamed with a decompression-bomb byte cap; unsafe paths (absolute, `..`, backslash, drive, control characters) reject the archive; symlinks/hard links never followed; size, file-count and total limits; secrets, VCS internals and dependency/build directories are not indexed |
+| Abuse limits | 30 GitHub-calling requests per user per minute (in process); 20 snapshot requests per user per hour (database-backed); one ingestion per repository at a time; GitHub rate limits surface as 429 with `Retry-After` |
+| Revocation | Disconnect revokes the cached token (best effort) and deletes its ciphertext; GitHub refusing to mint a token marks the connection revoked. Snapshots stay readable |
+| Verification | Mock provider: API, UI and live browser tests. Real App provider: mocked-transport tests only — **live GitHub is unverified until credentials exist** |
+
 ## Code execution
 
 - `DisabledRunner` (current default): executes nothing; results report `executed_code=false`.
@@ -181,3 +199,5 @@ one (e.g. encrypting repository tokens).
   run (start, retry, an approval that resumes later steps) is checked against every quota.
 - Cancellation is checked between steps: a long agent call (up to the provider timeout) finishes first.
 - No spend control yet (reserved `SpendGuard` interface only).
+- GitHub integration is verified with the mock provider only; the real App provider awaits credentials.
+- Repository snapshots are kept until their project is deleted (no retention policy yet).

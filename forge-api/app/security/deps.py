@@ -54,3 +54,16 @@ DB = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(current_user)]
 Client = Annotated[ClientInfo, Depends(client_info)]
 AppSettings = Annotated[Settings, Depends(get_settings_dep)]
+
+
+async def optional_user(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> User | None:
+    """The signed-in user, or None (for browser navigations that must redirect instead of answering 401)."""
+    settings: Settings = request.app.state.settings
+    token = request.cookies.get(settings.session_cookie_name)
+    if not token or len(token) > 128:
+        return None
+    found = await resolve_session(db, token)
+    return found[1] if found else None
+
+
+OptionalUser = Annotated[User | None, Depends(optional_user)]

@@ -4,6 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 
 import { Breadcrumbs, Card, ErrorState, LoadingState, RoleBadge } from '@/components/ui';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { GitHubConnectionsCard } from '@/features/github/components';
 import { CreateProjectForm, ProjectList } from '@/features/projects/components';
 import { workspacesApi } from '@/features/workspaces/api';
 import { AuditPanel, MembersPanel, WorkspaceSettingsForm } from '@/features/workspaces/components';
@@ -60,6 +61,7 @@ export default function WorkspacePage() {
               <WorkspaceSettingsForm workspace={ws} onSaved={workspace.reload} />
             </Card>
           )}
+          <GitHubConnectionsCard workspaceId={ws.id} role={ws.role} />
           {user && <MembersPanel workspace={ws} currentUserId={user.id} />}
         </div>
       </div>

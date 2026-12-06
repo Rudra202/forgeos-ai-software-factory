@@ -23,12 +23,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app import __version__
-from app.api.routes import auth, catalog, health, projects, runs, workspaces
+from app.api.routes import auth, catalog, github, health, projects, runs, workspaces
 from app.core.config import Settings, get_settings
 from app.core.db import build_engine, build_sessionmaker
 from app.core.errors import DomainError, TooManyRequests
+from app.integrations.github import GitHubError, build_github_provider
+from app.security.credentials import CredentialCipher, CredentialError
 from app.security.csrf import CSRFMiddleware
-from app.security.rate_limit import LoginRateLimiter
+from app.security.rate_limit import LoginRateLimiter, RequestRateLimiter
+from app.services.github import GitHubIntegration
+from app.services.github_tokens import InstallationTokens
+from app.services.ingestion import IngestionWorker
+from app.services.ingestion_archive import Limits
 from app.services.run_dispatcher import RunDispatcher
 
 API_PREFIX = "/api/v1"
@@ -65,6 +71,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if sel.fallback_reason:
             log.warning("Using %s instead of %s: %s", sel.active, sel.requested, sel.fallback_reason)
 
+    # GitHub + credential encryption: misconfiguration fails fast in every environment (no default key).
+    if github_problems := settings.github_problems():
+        raise UnsafeConfiguration("GitHub integration is misconfigured: " + "; ".join(github_problems))
+    cipher = None
+    if settings.credential_encryption_key is not None:
+        try:
+            cipher = CredentialCipher(settings.credential_encryption_key.get_secret_value(),
+                                      [k.get_secret_value() for k in settings.credential_decryption_keys])
+        except CredentialError as exc:
+            raise UnsafeConfiguration(f"Invalid credential encryption key configuration: {exc}") from None
+    try:
+        github_selection = build_github_provider(settings)
+    except GitHubError as exc:
+        raise UnsafeConfiguration(f"GitHub provider could not be built: {exc}") from None
+    tokens = InstallationTokens(cipher, github_selection.provider) if cipher and github_selection.provider else None
+    github_integration = GitHubIntegration(selection=github_selection, tokens=tokens,
+                                           limiter=RequestRateLimiter(settings.github_requests_per_minute, 60))
+
     dispatcher: RunDispatcher | None = None
     sync_engine = None
     if settings.database_url is not None:
@@ -80,6 +104,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             max_running_per_workspace=settings.running_runs_per_workspace,
             max_events_per_run=settings.max_events_per_run,
         )
+    ingestion_worker: IngestionWorker | None = None
+    if sync_engine is not None and tokens is not None:
+        ingestion_worker = IngestionWorker(
+            maker=sessionmaker(sync_engine, expire_on_commit=False), provider=github_selection.provider, tokens=tokens,
+            limits=Limits(max_files=settings.ingest_max_files, max_file_bytes=settings.ingest_max_file_bytes,
+                          max_total_bytes=settings.ingest_max_total_bytes),
+            max_archive_bytes=settings.ingest_max_archive_bytes, workers=settings.ingest_workers,
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -90,6 +122,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.active_lifespans += 1
         if dispatcher is not None and app.state.active_lifespans == 1:
             await asyncio.to_thread(dispatcher.start)  # includes interrupted-run recovery
+        if ingestion_worker is not None and app.state.active_lifespans == 1:
+            await asyncio.to_thread(ingestion_worker.start)  # includes interrupted-ingestion recovery
         try:
             yield
         finally:
@@ -97,6 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if app.state.active_lifespans == 0:
                 if dispatcher is not None:
                     await asyncio.to_thread(dispatcher.stop)
+                if ingestion_worker is not None:
+                    await asyncio.to_thread(ingestion_worker.stop)
                 app.state.sessionmaker = None
             if engine is not None:
                 await engine.dispose()
@@ -119,6 +155,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.decision_selection = decision_selection
     app.state.dispatcher = dispatcher
     app.state.sync_engine = sync_engine
+    app.state.github = github_integration
+    app.state.ingestion_worker = ingestion_worker
 
     app.add_middleware(CSRFMiddleware, allowed_origins=settings.allowed_origins)
 
@@ -131,7 +169,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _integrity_error(_: Request, exc: IntegrityError) -> JSONResponse:
         return JSONResponse({"detail": "Conflicting data"}, status_code=409)
 
-    for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router, runs.router):
+    for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router, runs.router,
+                   github.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
 

@@ -23,7 +23,7 @@ forge-control defines Protocols; forge-api implements them:
 
 | Port (forge_control) | Adapter (forge-api) |
 |---|---|
-| `RepoReader` | GitHub-API-backed reader with size/count caps (later phase) |
+| `RepoReader` / `RepositorySnapshotReader` | `DbSnapshotReader`: read-only view of an ingested snapshot (Phase 4; wired into runs in Phase 5) |
 | `EventSink` | `DbEventSink`: writes `run_events` rows (Phase 3) |
 | `LLMProvider` | Provider factory: Mock (default, labelled `[MOCK]`) / Anthropic when a key is configured, else labelled mock fallback |
 | `DecisionEngine` | Decision factory: rules (default) / mock / JEV adapter with timeout + rule fallback |
@@ -95,9 +95,18 @@ Run workers are threads inside the FastAPI process; the queue is the database. R
 With several, each would run recovery at startup and could mark another process's live runs as failed.
 Worker leases (heartbeats) instead of startup recovery are future work.
 
-### Later (Phase 4)
+### Later (Phase 5+)
 
-On approval, the API applies a change set to a new branch through the GitHub API and audits it.
+Agents read repository snapshots during runs; later, approved change sets are applied to a new branch
+through the GitHub API (requires a separately approved write permission) and audited.
+
+## GitHub integration and repository snapshots (Phase 4)
+
+forge-api owns GitHub authentication, authorization, repository metadata, persistence and ingestion;
+forge-control owns the read-only snapshot contracts (`forge_control/repository.py`) and the shared path
+policy; forge-ui only presents. Connections belong to workspaces, a linked repository to a project, snapshots
+to the linked repository. The ingestion worker uses the same database-queue pattern as runs. Details,
+security properties and the data model: [github-integration.md](github-integration.md).
 
 ## Boundary enforcement
 

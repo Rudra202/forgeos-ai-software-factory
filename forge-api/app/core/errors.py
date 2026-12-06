@@ -37,3 +37,9 @@ class TooManyRequests(DomainError):
     def __init__(self, detail: str, retry_after: int) -> None:
         super().__init__(detail)
         self.retry_after = retry_after
+
+
+class UpstreamUnavailable(DomainError):
+    """An external service (GitHub) failed or is unreachable. The detail is generic."""
+
+    status_code = 503

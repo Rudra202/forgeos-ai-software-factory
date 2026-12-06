@@ -12,13 +12,15 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect, pool
+from sqlalchemy import create_engine, inspect, pool, text
 
 from app.core.config import REPO_ROOT
 from app.models import Base
 
 PHASE2_TABLES = {"users", "user_sessions", "workspaces", "workspace_members", "projects", "audit_logs"}
 PHASE3_TABLES = {"workflow_runs", "step_runs", "run_events", "approvals"}
+PHASE4_TABLES = {"github_oauth_states", "github_connections", "github_installation_tokens", "project_repositories",
+                 "repository_snapshots", "snapshot_files"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
 #: Composite indexes added by 0004 (run-history paging, event polling).
@@ -72,6 +74,33 @@ def test_models_match_migrations_at_head(test_db_url: str) -> None:
     assert diffs == [], f"models and migrations disagree: {diffs}"
 
 
+def _scalar(url: str, sql: str, **params):
+    engine = create_engine(url, poolclass=pool.NullPool)
+    try:
+        with engine.begin() as conn:
+            return conn.execute(text(sql), params).scalar()
+    finally:
+        engine.dispose()
+
+
+def test_0006_is_additive_and_downgrade_keeps_existing_data(test_db_url: str) -> None:
+    cfg = _config(test_db_url)
+    marker = "migration-0006-marker@example.com"
+    try:
+        _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
+                             "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
+        assert PHASE4_TABLES <= _tables(test_db_url)
+        command.downgrade(cfg, "0005")
+        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES  # exactly the Phase 4 tables removed
+        assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
+        command.upgrade(cfg, "0006")
+        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES
+        assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
+    finally:
+        command.upgrade(cfg, "head")
+        _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)
+
+
 def test_every_revision_downgrades_and_upgrades(test_db_url: str) -> None:
     cfg = _config(test_db_url)
     try:
@@ -89,7 +118,7 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str) -> None:
         command.upgrade(cfg, "0002")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
-        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == REV3_COLUMNS
-        assert _rev4_indexes(test_db_url) == REV4_INDEXES
+        assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES
+        assert _rev3_columns(test_db_url) == REV3_COLUMNS and _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests

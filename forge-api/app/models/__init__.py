@@ -2,6 +2,14 @@
 
 from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.github import (
+    GitHubConnection,
+    GitHubInstallationToken,
+    GitHubOAuthState,
+    ProjectRepository,
+    RepositorySnapshot,
+    SnapshotFile,
+)
 from app.models.identity import User, UserSession
 from app.models.runs import TERMINAL_RUN_STATUSES, Approval, RunEvent, StepRun, WorkflowRun
 from app.models.tenancy import ROLE_RANK, Project, Workspace, WorkspaceMember
@@ -12,6 +20,12 @@ __all__ = [
     "Approval",
     "AuditLog",
     "Base",
+    "GitHubConnection",
+    "GitHubInstallationToken",
+    "GitHubOAuthState",
+    "ProjectRepository",
+    "RepositorySnapshot",
+    "SnapshotFile",
     "Project",
     "RunEvent",
     "StepRun",

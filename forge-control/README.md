@@ -22,6 +22,8 @@ package. This package has **no third-party runtime dependencies**, and a test
 ```
 forge_control/
   contracts.py      ExecutionContext, StepInputs/StepResult/StepStatus, RepoReader & EventSink ports
+  repository.py     Read-only repository snapshot contracts (RepositorySnapshotReader, SnapshotInfo, ...)
+                    and the shared path/exclusion policy used by ingestion
   registry/         Generic strict Registry[T] (shared by every extension point)
   agents/           Agent ABC, AgentSpec, AgentRegistry
   workflows/        StepDef, WorkflowDefinition, WorkflowRegistry

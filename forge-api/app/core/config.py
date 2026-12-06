@@ -25,6 +25,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 DEV_ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
+GITHUB_CALLBACK_PATH = "/api/v1/github/callback"
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"}
 
 
@@ -33,7 +34,9 @@ def _is_local_host(host: str) -> bool:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="FORGE_", env_file=REPO_ROOT / ".env", extra="ignore")
+    # env_ignore_empty: a blank value (e.g. copied from .env.example) means "unset", never an empty secret/path.
+    model_config = SettingsConfigDict(env_prefix="FORGE_", env_file=REPO_ROOT / ".env", extra="ignore",
+                                      env_ignore_empty=True)
 
     env: Literal["development", "test", "production"] = "development"
     database_url: SecretStr | None = None
@@ -96,6 +99,41 @@ class Settings(BaseSettings):
     #: Events stored per run (all attempts together). Further non-lifecycle events are dropped.
     max_events_per_run: int = 5000
 
+    # --- credential encryption (AES-256-GCM; see app/security/credentials.py) ------------------------
+    #: Active key, ``<key id>:<base64url 32-byte key>``. No default: required whenever GitHub is enabled.
+    credential_encryption_key: SecretStr | None = None
+    #: Retired keys still accepted for decryption during rotation (same format).
+    credential_decryption_keys: list[SecretStr] = []
+
+    # --- GitHub (see docs/github-integration.md) ------------------------------------------------------
+    #: disabled (default) | mock (deterministic fixtures, labelled simulated; never in production) | app
+    github_provider: Literal["disabled", "mock", "app"] = "disabled"
+    github_app_id: str | None = None
+    #: The App's URL slug (github.com/apps/<slug>), used to start installation.
+    github_app_slug: str | None = None
+    github_client_id: str | None = None
+    github_client_secret: SecretStr | None = None
+    #: The App's private key (PEM). Alternatively ``github_private_key_path``.
+    github_private_key: SecretStr | None = None
+    github_private_key_path: Path | None = None
+    #: Must be ``<allowed origin>/api/v1/github/callback`` and registered as the App's callback/setup URL.
+    github_callback_url: str | None = None
+    github_api_url: str = "https://api.github.com"
+    github_web_url: str = "https://github.com"
+    #: GitHub-calling requests (repository listing, linking, snapshot requests) per user per minute.
+    github_requests_per_minute: int = 30
+    github_state_ttl_seconds: int = 600
+    github_http_timeout_seconds: float = 30.0
+
+    # --- repository ingestion limits ------------------------------------------------------------------
+    ingest_max_archive_bytes: int = 100 * 1024 * 1024
+    ingest_max_total_bytes: int = 200 * 1024 * 1024
+    ingest_max_files: int = 10_000
+    ingest_max_file_bytes: int = 1024 * 1024
+    #: Snapshot requests per user per hour (database-backed).
+    ingest_max_requests_per_hour: int = 20
+    ingest_workers: int = 1
+
     @field_validator("allowed_origins")
     @classmethod
     def _check_origins(cls, value: list[str]) -> list[str]:
@@ -124,7 +162,9 @@ class Settings(BaseSettings):
         "register_max_per_ip", "register_max_global", "register_window_seconds", "member_lookup_max_failures",
         "member_lookup_window_seconds", "run_workers", "max_active_runs_per_project",
         "max_active_runs_per_workspace", "max_active_runs_per_user", "max_active_runs_global",
-        "max_events_per_run",
+        "max_events_per_run", "github_requests_per_minute", "github_state_ttl_seconds", "ingest_max_archive_bytes",
+        "ingest_max_total_bytes", "ingest_max_files", "ingest_max_file_bytes", "ingest_max_requests_per_hour",
+        "ingest_workers",
     )
     @classmethod
     def _positive(cls, value: int) -> int:
@@ -138,6 +178,39 @@ class Settings(BaseSettings):
         if value < 0:
             raise ValueError("must not be negative")
         return value
+
+    @field_validator("github_api_url", "github_web_url")
+    @classmethod
+    def _check_github_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
+            raise ValueError(f"GitHub URL must be http(s)://host[/path], got {value!r}")
+        return value.rstrip("/")
+
+    def github_callback(self) -> str:
+        """The effective OAuth/setup callback URL (mock mode defaults to the first allowed origin)."""
+        if self.github_callback_url:
+            return self.github_callback_url
+        return f"{self.allowed_origins[0]}{GITHUB_CALLBACK_PATH}" if self.allowed_origins else ""
+
+    def github_problems(self) -> list[str]:
+        """Why the GitHub settings are unusable (any environment). Names settings, never values."""
+        if self.github_provider == "disabled":
+            return []
+        problems = []
+        if self.credential_encryption_key is None:
+            problems.append("FORGE_CREDENTIAL_ENCRYPTION_KEY must be set when FORGE_GITHUB_PROVIDER is enabled")
+        callback = urlsplit(self.github_callback())
+        origin = f"{callback.scheme}://{callback.netloc}".lower() if callback.netloc else ""
+        if callback.path != GITHUB_CALLBACK_PATH or callback.query or origin not in self.allowed_origins:
+            problems.append(f"FORGE_GITHUB_CALLBACK_URL must be an allowed origin followed by {GITHUB_CALLBACK_PATH}")
+        if self.github_provider == "app":
+            for name in ("github_app_id", "github_app_slug", "github_client_id", "github_client_secret"):
+                if not getattr(self, name):
+                    problems.append(f"FORGE_{name.upper()} must be set for the GitHub App provider")
+            if self.github_private_key is None and self.github_private_key_path is None:
+                problems.append("FORGE_GITHUB_PRIVATE_KEY or FORGE_GITHUB_PRIVATE_KEY_PATH must be set")
+        return problems
 
     @property
     def cookie_secure(self) -> bool:
@@ -176,6 +249,14 @@ class Settings(BaseSettings):
             problems.append("FORGE_SESSION_TTL_HOURS must be at most 720 (30 days) in production")
         if any(ipaddress.ip_network(p, strict=False).prefixlen == 0 for p in self.trusted_proxies):
             problems.append("FORGE_TRUSTED_PROXIES must not trust every address (0.0.0.0/0 or ::/0)")
+        if self.github_provider == "mock":
+            problems.append("FORGE_GITHUB_PROVIDER=mock serves simulated repositories; not allowed in production")
+        if self.github_provider == "app":
+            for name in ("github_api_url", "github_web_url"):
+                if urlsplit(getattr(self, name)).scheme != "https":
+                    problems.append(f"FORGE_{name.upper()} must use https in production")
+            if urlsplit(self.github_callback()).scheme != "https":
+                problems.append("FORGE_GITHUB_CALLBACK_URL must use https in production")
         return problems
 
 

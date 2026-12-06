@@ -102,13 +102,13 @@ tools.add(LineCountTool(repo))
 An agent receives a tool only if it lists the key in `required_tools` and the workflow step grants
 the tool's permissions.
 
-## Wiring real external services (not connected yet)
+## Wiring real external services
 
 | Service | Where it plugs in | What's needed |
 |---|---|---|
 | Real LLM (Anthropic, OpenAI-compatible, …) | New `LLMProvider` in `forge_control/providers/`; forge-api picks it from `FORGE_LLM_PROVIDER` and passes `FORGE_LLM_API_KEY` to its constructor (Phase 3 provider factory) | A real **API key** from the vendor's developer console. A chat subscription (e.g. Claude Pro/Max or Claude Code login) is *not* an API key. |
 | JEV decision engine | `JevDecisionEngine(DecisionEngine)` in `forge_control/decisions/jev.py`, wrapped by the rule-based fallback | JEV API documentation and a non-production credential — see `docs/jev-integration.md` |
-| GitHub | `forge-api/app/integrations/github/` implementing the `RepoReader` port; tokens encrypted with `cryptography` (Fernet) | A fine-grained PAT (or GitHub App) per project; added in Phase 4 |
+| GitHub | Implemented in Phase 4: `forge-api/app/integrations/github/` (GitHub App provider + labelled mock); installation tokens encrypted with AES-256-GCM (`app/security/credentials.py`) | A GitHub App (read-only Contents + Metadata) and its credentials, plus `FORGE_CREDENTIAL_ENCRYPTION_KEY` — see `docs/github-integration.md`. Personal access tokens are deliberately not supported |
 
 Until configured, the mocks stay active and the UI labels them as simulated.
 

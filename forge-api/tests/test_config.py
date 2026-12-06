@@ -80,3 +80,21 @@ def test_workspace_execution_cap_leaves_a_worker_for_others() -> None:
     assert Settings(_env_file=None, run_workers=4).running_runs_per_workspace == 3
     assert Settings(_env_file=None, run_workers=1).running_runs_per_workspace == 1
     assert Settings(_env_file=None, run_workers=4, max_running_runs_per_workspace=9).running_runs_per_workspace == 4
+
+
+def test_blank_values_mean_unset(tmp_path) -> None:
+    """A copied .env.example (blank secrets/paths) must not produce empty secrets or a '.' key path."""
+    env = tmp_path / ".env"
+    env.write_text("FORGE_CREDENTIAL_ENCRYPTION_KEY=\nFORGE_GITHUB_PRIVATE_KEY_PATH=\nFORGE_LLM_API_KEY=\n"
+                   "FORGE_GITHUB_CALLBACK_URL=\n", encoding="utf-8")
+    s = Settings(_env_file=env)
+    assert s.credential_encryption_key is None and s.github_private_key_path is None
+    assert s.llm_api_key is None and s.github_callback_url is None
+
+
+def test_env_example_template_is_valid_and_safe() -> None:
+    from app.core.config import REPO_ROOT
+
+    s = Settings(_env_file=REPO_ROOT / ".env.example")
+    assert s.github_provider == "disabled" and s.credential_encryption_key is None
+    assert s.production_problems() == [] and s.github_problems() == []

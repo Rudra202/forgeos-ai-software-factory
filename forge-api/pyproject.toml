@@ -13,8 +13,10 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "argon2-cffi>=23.1",
     "forge-control[anthropic]",
+    "cryptography>=46",
+    "httpx2>=2.18.0",
 ]
-# `cryptography` (Fernet token encryption) is added in Phase 4 with the GitHub integration.
+# cryptography: AES-256-GCM credential encryption and RS256 GitHub App JWTs. httpx2: GitHub HTTP client.
 
 [tool.uv.sources]
 forge-control = { workspace = true }

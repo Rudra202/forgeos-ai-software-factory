@@ -62,3 +62,20 @@ class LoginRateLimiter:
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
+
+
+class RequestRateLimiter:
+    """Sliding-window limit on requests per key (e.g. GitHub-calling requests per user). Per process.
+
+    ``hit`` records a request and returns None if allowed, or the seconds to wait if the key is over the
+    limit (the refused request is not recorded).
+    """
+
+    def __init__(self, limit: int, window_seconds: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self._inner = LoginRateLimiter(limit, window_seconds, clock)
+
+    def hit(self, key: str) -> int | None:
+        wait = self._inner.retry_after(key)
+        if wait is None:
+            self._inner.record_failure(key)
+        return wait
