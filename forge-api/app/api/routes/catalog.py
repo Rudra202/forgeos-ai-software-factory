@@ -3,8 +3,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from app.schemas.catalog import AgentOut, PlatformOut, WorkflowOut
-from app.security.deps import AppSettings, CurrentUser
-from app.services import catalog
+from app.security.deps import DB, AppSettings, CurrentUser
+from app.services import catalog, status
 
 router = APIRouter(tags=["catalog"])
 
@@ -22,3 +22,9 @@ async def list_workflows(request: Request, user: CurrentUser) -> list[WorkflowOu
 @router.get("/platform", response_model=PlatformOut)
 async def platform(request: Request, user: CurrentUser, settings: AppSettings) -> PlatformOut:
     return catalog.platform_info(settings, request.app.state.provider_selection, request.app.state.decision_selection)
+
+
+@router.get("/platform/status")
+async def platform_status(request: Request, user: CurrentUser, db: DB) -> dict:
+    """Worker liveness, integrations, sandbox and provider status, and queue depth for the caller's workspaces."""
+    return await status.platform_status(db, user, request.app)

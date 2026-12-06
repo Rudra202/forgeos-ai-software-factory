@@ -15,6 +15,17 @@ from app.models.engineering import (
     TaskPlanVersion,
     TaskRequirement,
 )
+from app.models.execution import (
+    AppliedFile,
+    ExecutionEnvironment,
+    ExecutionJob,
+    ExecutionLog,
+    ExecutionPolicyRow,
+    PatchApplication,
+    RollbackRecord,
+    WorkingCopy,
+    WorkingCopyFile,
+)
 from app.models.github import (
     GitHubConnection,
     GitHubInstallationToken,
@@ -31,6 +42,15 @@ from app.models.runs import TERMINAL_RUN_STATUSES, Approval, RunEvent, StepRun, 
 from app.models.tenancy import ROLE_RANK, Project, Workspace, WorkspaceMember
 
 __all__ = [
+    "AppliedFile",
+    "ExecutionEnvironment",
+    "ExecutionJob",
+    "ExecutionLog",
+    "ExecutionPolicyRow",
+    "PatchApplication",
+    "RollbackRecord",
+    "WorkingCopy",
+    "WorkingCopyFile",
     "ApprovalRecord",
     "EngineeringJob",
     "EngineeringTask",

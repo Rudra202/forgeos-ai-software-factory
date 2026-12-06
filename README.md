@@ -4,9 +4,13 @@ A modular, multi-user AI software factory (POC). Developers register, get a pers
 create projects, invite teammates, and run multi-agent workflows with human approval checkpoints.
 Projects can link a GitHub repository and ingest read-only snapshots of it (Phase 4), then analyse a snapshot
 with six read-only intelligence agents whose findings link to exact source lines (Phase 5), and turn a
-development task into a plan and a proposed patch for human review and approval (Phase 6).
+development task into a plan and a proposed patch for human review and approval (Phase 6), and apply an approved
+patch, as a separate confirmed step, to a ForgeOS-managed working copy with rollback (Phase 7).
 
-> **Status: Phase 6 — controlled software engineering execution** (task understanding, versioned plans,
+> **Status: Phase 7 — secure execution and patch application** (approved patches are applied, by a separate
+> confirmed request with fingerprint re-verification, to copy-on-write working copies with verified rollback; sandbox
+> architecture, policies and job orchestration are in place, but **test execution is BLOCKED**: no validated isolation
+> runtime exists on this host. See [docs/execution-engine.md](docs/execution-engine.md)). Phase 6 — controlled software engineering execution (task understanding, versioned plans,
 > proposed patches as unified diffs, evidence-backed code review, static validation, and versioned human
 > approval; patches are never applied, repository code is never executed, sandbox execution is BLOCKED:
 > see [docs/engineering-execution.md](docs/engineering-execution.md)). Phase 5 — repository intelligence (deterministic static analysis of stored snapshots by six
@@ -129,6 +133,7 @@ worker with a durable queue is future work.
 ## Docs
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- [Execution engine](docs/execution-engine.md) · [Sandbox architecture](docs/sandbox-architecture.md) · [Patch application](docs/patch-application.md) · [Execution policies](docs/execution-policies.md) · [Execution operations](docs/execution-operations.md) · [Execution threat model](docs/execution-threat-model.md) · [Production readiness](docs/production-readiness.md)
 - [Engineering execution](docs/engineering-execution.md) · [Task planning](docs/task-planning.md) · [Patch generation](docs/patch-generation.md) · [Code review](docs/code-review.md) · [Approval workflow](docs/approval-workflow.md) · [Execution security](docs/execution-security.md)
 - [Repository intelligence](docs/repository-intelligence.md) · [Agent capabilities](docs/agent-capabilities.md) · [Evidence model](docs/evidence-model.md) · [Intelligence security](docs/security.md)
 - [GitHub integration & repository ingestion](docs/github-integration.md): verification status, App setup checklist, local credentials, encryption key, webhooks, retention, relinking, API, data model, limits, troubleshooting

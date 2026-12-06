@@ -227,10 +227,29 @@ The full threat model and test mapping are in [docs/execution-security.md](docs/
   - Job results are discarded if the task changed meanwhile.
   - Per-user hourly request limits.
 
+## Phase 7 controls: execution and patch application
+
+The full threat model is in [docs/execution-threat-model.md](docs/execution-threat-model.md).
+
+- **Separate steps.** Approval never applies anything. Application is a separate editor request naming the patch version and fingerprint. It is re-verified by the API and again by the worker under row locks: approval still valid, digest recomputed from stored rows, base commit, freshness, path policy, per-file base hashes, and resulting diffs.
+- **Where changes go.** Patches are applied only to ForgeOS copy-on-write working copies in the database, never to a repository, the host filesystem or GitHub. Rollback refuses if anything changed after the application.
+- **No host execution.**
+  - Repository code never runs on the host.
+  - Test jobs require a validated sandbox. None exists, so the API answers 409 BLOCKED.
+  - Commands come only from fixed policy templates.
+  - Network access and dependency installation are disabled (code, API and database checks).
+  - The environment is an allowlist with ForgeOS-chosen values.
+- **Bounds.**
+  - Execution jobs: per-project and per-workspace limits, a per-workspace running cap (fairness), hourly request limits.
+  - Logs: bounded and redacted.
+  - Jobs: a timeout reaper, and interrupted-job recovery.
+- **Observability.** `X-Request-ID` on every response. Generic 500 bodies carry a reference, never exception text. Platform status shows queue counts only for the caller's workspaces.
+
 ## Code execution
 
 - `DisabledRunner` (current default): executes nothing; results report `executed_code=false`.
 - `StaticRunner` (planned): parse/validate files without executing them.
+- Phase 7: `SandboxProvider` interface; `DisabledSandboxProvider` (default) and a detection-only `DockerSandboxProvider` both report BLOCKED.
 - `DockerRunner` (planned): **not validated** — Docker/WSL/virtualization are unavailable on the dev
   machine. It must not be treated as a security boundary until tested and reviewed.
 

@@ -416,6 +416,21 @@ const EVENT_LABELS: Record<string, string> = {
   rejected: 'Rejected',
   approval_invalidated: 'Approval invalidated',
   cancelled: 'Cancelled',
+  working_copy_created: 'Working copy created',
+  working_copy_discarded: 'Working copy discarded',
+  application_requested: 'Application requested',
+  patch_applied: 'Patch applied to working copy',
+  application_refused: 'Application refused',
+  rollback_requested: 'Rollback requested',
+  patch_rolled_back: 'Patch rolled back',
+  rollback_refused: 'Rollback refused',
+  execution_requested: 'Test run requested',
+  execution_blocked: 'Execution blocked (no validated sandbox)',
+  execution_finished: 'Test run finished',
+  execution_interrupted: 'Execution job interrupted',
+  execution_timed_out: 'Execution job timed out',
+  execution_cancel_requested: 'Cancellation requested',
+  execution_retried: 'Execution job retried',
 };
 
 export function eventLabel(kind: string): string {
@@ -428,6 +443,7 @@ export const TASK_TABS = [
   { key: 'changes', label: 'Changes' },
   { key: 'review', label: 'Review' },
   { key: 'validation', label: 'Validation' },
+  { key: 'execution', label: 'Execution' },
   { key: 'history', label: 'History' },
 ] as const;
 

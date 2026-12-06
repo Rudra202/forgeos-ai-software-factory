@@ -150,6 +150,22 @@ forge-api adds:
 forge-ui adds the task pages. Patches are never applied and nothing is executed. Details are in
 [engineering-execution.md](engineering-execution.md) and [execution-security.md](execution-security.md).
 
+## Secure execution and patch application (Phase 7)
+
+forge-control adds two pieces:
+- `execution/sandbox.py`: execution policies, a provider interface, a disabled provider and a detection-only Docker provider;
+- `engineering/application.py`: pure, verified apply and rollback on a copy-on-write overlay.
+
+forge-api adds:
+- migration 0010: working copies, overlay files, applications, applied files, rollbacks, jobs, logs, policies, environment detections;
+- the `ExecutionWorker`, with fair claims, re-verification under locks, all-or-nothing writes, bounded and redacted logs, a timeout reaper and interrupted-job recovery;
+- request correlation IDs;
+- a tenant-scoped platform status endpoint.
+
+Approval and application are separate requests. Approved patches are applied only to ForgeOS working copies, never to a repository or the host filesystem. Test execution is BLOCKED: no validated sandbox exists. Details are in
+[execution-engine.md](execution-engine.md), [sandbox-architecture.md](sandbox-architecture.md) and
+[execution-threat-model.md](execution-threat-model.md).
+
 ## Boundary enforcement
 
 `scripts/check_boundaries.py` (run in tests and CI) statically rejects forbidden imports in

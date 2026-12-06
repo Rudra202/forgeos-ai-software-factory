@@ -121,6 +121,6 @@ Snapshot read budgets reuse `FORGE_INTELLIGENCE_MAX_*`.
 - **No real code generation without a model.** With `FORGE_ENGINEERING_USE_LLM=false` (the default), or with the mock provider, the patch is a clearly marked placeholder. People can then write real changes as revisions. AI generation was verified only with the mock provider; no real model was called.
 - **Static planning.** Planning is deterministic and keyword/structure based. It finds relevant files by name, symbol and route matches, so a task phrased in terms the code doesn't use may match nothing; the plan review reports that.
 - **No test execution.** Tests are never executed. There is no validated sandbox, so `sandbox` and `test_execution` are always BLOCKED.
-- **Approvals are records only.** Applying an approved patch is future work and needs its own design and approval: no-follow writes on a real tree, re-verification, and a new branch rather than the default one.
+- **Approvals are records only.** Applying an approved patch is a separate step added in Phase 7, and it only writes a ForgeOS working copy; see [patch-application.md](patch-application.md). Writing to a real repository or branch is not implemented.
 - **New files only in existing directories.** A patch can't create a directory; see [execution-security.md](execution-security.md).
 - **Single process.** Jobs run in the API process, so run a single API process; see [operations.md](operations.md).

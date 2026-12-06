@@ -27,6 +27,8 @@ PHASE5_TABLES = {"repository_analyses", "analysis_findings", "analysis_evidence"
 PHASE6_TABLES = {"engineering_tasks", "engineering_jobs", "engineering_task_events", "task_plan_versions",
                  "task_requirements", "implementation_steps", "proposed_patches", "patch_files",
                  "patch_review_findings", "patch_validation_results", "approval_records"}
+PHASE7_TABLES = {"execution_environments", "execution_policies", "working_copies", "working_copy_files",
+                 "patch_applications", "applied_files", "rollback_records", "execution_jobs", "execution_logs"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
 #: Composite indexes added by 0004 (run-history paging, event polling).
@@ -95,7 +97,7 @@ def test_0006_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, cl
     try:
         _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
                              "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
-        assert PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES | PHASE6_TABLES <= _tables(test_db_url)
+        assert PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES | PHASE6_TABLES | PHASE7_TABLES <= _tables(test_db_url)
         command.downgrade(cfg, "0005")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES  # exactly the Phase 4 tables removed
         assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
@@ -125,7 +127,7 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str, clean_db) -> N
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
         assert _tables(test_db_url) == (PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES
-                                        | PHASE6_TABLES)
+                                        | PHASE6_TABLES | PHASE7_TABLES)
         assert _rev3_columns(test_db_url) == REV3_COLUMNS and _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests
@@ -218,6 +220,7 @@ def test_0009_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, cl
         assert PHASE6_TABLES <= _tables(test_db_url)
         command.downgrade(cfg, "0008")
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES
+        assert not PHASE7_TABLES & _tables(test_db_url)
         assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
         command.upgrade(cfg, "0009")
         assert PHASE6_TABLES <= _tables(test_db_url)
@@ -225,6 +228,34 @@ def test_0009_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, cl
         with pytest.raises(Exception, match="never_executed"):
             _scalar(test_db_url, "INSERT INTO patch_validation_results (patch_id, position, kind, status, summary, details, executed_code) "
                                  "VALUES (gen_random_uuid(), 0, 'x', 'passed', '', '{}', true) RETURNING id")
+    finally:
+        command.upgrade(cfg, "head")
+        _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)
+
+
+def test_0010_is_additive_and_constrains_network_installs_and_execution(test_db_url: str, clean_db) -> None:
+    cfg = _config(test_db_url)
+    marker = "migration-0010-marker@example.com"
+    try:
+        _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
+                             "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
+        assert PHASE7_TABLES <= _tables(test_db_url)
+        command.downgrade(cfg, "0009")
+        assert not PHASE7_TABLES & _tables(test_db_url) and PHASE6_TABLES <= _tables(test_db_url)
+        assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
+        command.upgrade(cfg, "0010")
+        for sql, constraint in (
+            ("INSERT INTO execution_policies (id, project_id, version, policy, network, dependency_install) "
+             "VALUES (gen_random_uuid(), gen_random_uuid(), 1, '{}', 'internet', false) RETURNING 1", "network_disabled"),
+            ("INSERT INTO execution_policies (id, project_id, version, policy, network, dependency_install) "
+             "VALUES (gen_random_uuid(), gen_random_uuid(), 1, '{}', 'none', true) RETURNING 1", "dependency_install_disabled"),
+            ("INSERT INTO execution_jobs (id, task_id, project_id, workspace_id, working_copy_id, kind, status, policy, "
+             "timeout_s, cancel_requested, executed_code, resource_usage, log_bytes, attempts) VALUES (gen_random_uuid(), "
+             "gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'apply', 'queued', '{}', 60, false, "
+             "true, '{}', 0, 0) RETURNING 1", "only_tests_execute"),
+        ):
+            with pytest.raises(Exception, match=constraint):
+                _scalar(test_db_url, sql)
     finally:
         command.upgrade(cfg, "head")
         _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)

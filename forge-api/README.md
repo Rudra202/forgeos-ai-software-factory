@@ -40,6 +40,7 @@ tests/                  API + DB integration tests against forgeos_test
 | `GET /agents` · `/workflows` · `/platform` | session | registries + honest mock/execution status |
 | GitHub, snapshots | see [docs/github-integration.md](../docs/github-integration.md) | |
 | `POST /projects/{id}/engineering-tasks` · `GET/PATCH /engineering-tasks/{id}` · `…/plans` · `…/patches` · `…/approve` · `…/reject` · `…/history` | viewer / editor | engineering execution: see [docs/engineering-execution.md](../docs/engineering-execution.md#api-all-under-apiv1) |
+| `GET /execution/capabilities` · `GET /platform/status` · `…/execution-policy` · `…/working-copy` · `…/applications` · `…/executions` | viewer / editor / owner | execution and patch application: see [docs/execution-engine.md](../docs/execution-engine.md#api-all-under-apiv1) |
 | `POST /snapshots/{id}/analyses` · `GET /analyses/{id}[/findings\|/evidence]` · `POST /analyses/{id}/retry` · `GET /projects/{id}/analyses` · `GET /snapshots/{id}/explain` | viewer / editor | repository intelligence: see [docs/repository-intelligence.md](../docs/repository-intelligence.md#api) |
 
 Non-members always receive 404. All non-GET requests need `X-Forge-Request: 1`.

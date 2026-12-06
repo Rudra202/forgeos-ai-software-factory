@@ -72,13 +72,17 @@ class TaskAccess:
 
 
 async def task_access(db: AsyncSession, user: User, task_id: uuid.UUID, minimum: str = "viewer", *,
-                      lock: bool = False) -> TaskAccess:
+                      lock: bool = False, share: bool = False) -> TaskAccess:
     stmt = (select(EngineeringTask, Project, WorkspaceMember.role)
             .join(Project, Project.id == EngineeringTask.project_id)
             .join(WorkspaceMember, WorkspaceMember.workspace_id == Project.workspace_id)
             .where(EngineeringTask.id == task_id, WorkspaceMember.user_id == user.id))
     if lock:
         stmt = stmt.with_for_update(of=EngineeringTask).execution_options(populate_existing=True)
+    elif share:
+        # Consistent multi-row read (task + its jobs/decisions): waits for a worker's in-flight commit, or holds the
+        # worker off until this read ends, so READ COMMITTED can't mix an old task row with a newer job row.
+        stmt = stmt.with_for_update(of=EngineeringTask, read=True).execution_options(populate_existing=True)
     row = (await db.execute(stmt)).first()
     if row is None:
         raise NotFound(TASK_NOT_FOUND)
@@ -161,7 +165,7 @@ async def list_tasks(db: AsyncSession, user: User, project_id: uuid.UUID, *, bef
 
 
 async def task_detail(db: AsyncSession, user: User, task_id: uuid.UUID) -> dict[str, Any]:
-    access = await task_access(db, user, task_id)
+    access = await task_access(db, user, task_id, share=True)
     task = access.task
     active = await _active_job(db, task.id)
     latest_job = active or (await db.execute(select(EngineeringJob).where(EngineeringJob.task_id == task.id)
@@ -169,6 +173,7 @@ async def task_detail(db: AsyncSession, user: User, task_id: uuid.UUID) -> dict[
     decision = None
     if task.current_patch_version is not None:
         decision = (await db.execute(state.current_decision_stmt(task))).scalars().first()
+    await db.commit()  # release the share lock now (objects stay loaded: expire_on_commit=False)
     return {"task": task, "role": access.role, "project_status": access.project.status, "active_job": active,
             "latest_job": latest_job, "decision": decision}
 

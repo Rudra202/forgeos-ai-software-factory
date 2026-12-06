@@ -36,6 +36,9 @@ The threats are:
 
 ## Sandbox status: BLOCKED
 
+Phase 7 adds the sandbox provider architecture; the status is unchanged. See [sandbox-architecture.md](sandbox-architecture.md).
+
+
 ForgeOS has **no validated isolation boundary** on this machine:
 - the execution mode is `disabled`;
 - the Docker runner is unimplemented and unvalidated;

@@ -18,6 +18,7 @@ import {
   TaskStatusBadge,
   ValidationList,
 } from '@/features/engineering/components';
+import { ExecutionPanel } from '@/features/execution/components';
 import { projectsApi } from '@/features/projects/api';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
@@ -164,6 +165,9 @@ export default function TaskPage() {
                           <ValidationList results={patch.data.validation} freshness={patch.data.freshness} />
                         )
                       )
+            )}
+            {tab === 'execution' && (
+              <ExecutionPanel task={t} patchDigest={patch.status === 'ready' && patch.data ? patch.data.digest : null} onChanged={task.reload} />
             )}
             {tab === 'history' && (
               history.status === 'loading' ? <LoadingState />

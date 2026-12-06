@@ -92,6 +92,7 @@ afterwards completes the run.
 | `FORGE_INTELLIGENCE_USE_LLM` | `false` | Adds a labelled, unverified AI overview through the configured LLM provider (mock unless an API key is set) |
 | `FORGE_ENGINEERING_MAX_TASKS_PER_HOUR` / `FORGE_ENGINEERING_MAX_REQUESTS_PER_HOUR` | `30` / `60` | New engineering tasks, and plan/patch/review/revision/retry requests, per user per hour (database-backed) |
 | `FORGE_ENGINEERING_WORKERS` | `1` | Engineering job worker threads in the API process |
+| `FORGE_EXECUTION_*`, `FORGE_WORKING_COPY_RETENTION_DAYS`, `FORGE_EXECUTION_LOG_RETENTION_DAYS` | see [execution-operations.md](execution-operations.md) | Patch application, execution limits and fairness, retention |
 | `FORGE_ENGINEERING_USE_LLM` | `false` | Ask the configured LLM provider for code edits; off = clearly labelled placeholder patches ([engineering-execution.md](engineering-execution.md)) |
 
 Every active-run quota applies to starting, retrying, and approving a step that resumes later steps: above any
@@ -137,7 +138,7 @@ and any fallback reason.
 | Agent or provider error | Step retried up to its `max_retries`, then the run is `failed` with the error | Fix the cause (e.g. provider key), then **Retry** |
 | Workflow definition changed since the run started | Retry or resume fails with "Workflow definition changed…" | Start a new run |
 | Run stuck `running` while the API is up | Shouldn't happen: worker exceptions mark the run `failed` | Restart the API; recovery marks it `failed`, then retry |
-| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0009 (head)`) |
+| Database migrations out of date | API errors on startup or queries | `./scripts/migrate.ps1`, check with `./scripts/migrate.ps1 current` (expect `0010 (head)`) |
 
 Rejected and cancelled runs are human decisions and can't be retried; start a new run instead.
 
@@ -158,6 +159,7 @@ it. Queued, paused and finished runs are deleted with the project, along with th
 | API stopped during an engineering job | On startup the job becomes `failed` ("Interrupted") and the task returns to its previous state; stored plans and patches are untouched | An editor clicks **Retry job** on the task page |
 | Engineering job failed "The task changed while this job ran" | The task was edited, re-planned or revised meanwhile; the job's results were discarded | Request the plan or patch again |
 | Approve refused (409) | Not the current versions, validation failed, or the patch is stale | Reload; re-run the review, or propose a new patch from a fresh plan |
+| Execution or patch application problems | See [execution-operations.md](execution-operations.md#recovery-and-rollback-procedures) | |
 | Trying the flow locally without GitHub | `FORGE_GITHUB_PROVIDER=mock` plus a generated `FORGE_CREDENTIAL_ENCRYPTION_KEY` (see [github-integration.md](github-integration.md#generating-an-encryption-key)) | Everything is labelled simulated |
 
 ## Workflow run states

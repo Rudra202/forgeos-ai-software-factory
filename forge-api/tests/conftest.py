@@ -27,7 +27,8 @@ if sys.platform == "win32":
 
 from api_helpers import CSRF, register
 
-TABLES = ("approval_records, patch_validation_results, patch_review_findings, patch_files, proposed_patches, "
+TABLES = ("execution_logs, execution_jobs, rollback_records, applied_files, working_copy_files, patch_applications, "
+          "working_copies, execution_policies, execution_environments, approval_records, patch_validation_results, patch_review_findings, patch_files, proposed_patches, "
           "implementation_steps, task_requirements, task_plan_versions, engineering_jobs, engineering_task_events, "
           "engineering_tasks, analysis_evidence, analysis_findings, repository_analyses, github_webhook_deliveries, snapshot_directories, snapshot_files, repository_snapshots, project_repositories, github_installation_tokens, "
           "github_connections, github_oauth_states, approvals, run_events, step_runs, workflow_runs, audit_logs, "

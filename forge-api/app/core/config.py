@@ -162,6 +162,21 @@ class Settings(BaseSettings):
     #: placeholders. Repository text sent to a provider is secret-redacted and marked untrusted.
     engineering_use_llm: bool = False
 
+    # --- execution and patch application (docs/execution-engine.md) --------------------------------------------
+    # The sandbox provider follows ``execution_mode``: only a validated runtime may execute, and none exists yet.
+    execution_workers: int = 1
+    #: Queued/running execution jobs (apply, rollback, test) per project and per workspace (429 beyond).
+    execution_max_active_per_project: int = 3
+    execution_max_active_per_workspace: int = 5
+    #: Running jobs per workspace at once, so one workspace can't occupy every worker.
+    execution_max_running_per_workspace: int = 1
+    #: Application, rollback and execution requests per user per hour (database-backed).
+    execution_max_requests_per_hour: int = 60
+    #: Explicit retention (scripts/working_copy_retention.py only): discard working copies of finished tasks after N
+    #: days and execution logs after N days. 0 disables.
+    working_copy_retention_days: int = 0
+    execution_log_retention_days: int = 30
+
     # --- repository ingestion limits ------------------------------------------------------------------
     ingest_max_archive_bytes: int = 100 * 1024 * 1024
     ingest_max_total_bytes: int = 200 * 1024 * 1024
@@ -204,7 +219,9 @@ class Settings(BaseSettings):
         "ingest_workers", "github_webhook_max_body_bytes", "intelligence_max_files_listed", "intelligence_max_files_read",
         "intelligence_max_file_bytes", "intelligence_max_total_bytes", "intelligence_max_requests_per_hour",
         "intelligence_explain_per_minute", "intelligence_workers", "engineering_max_tasks_per_hour",
-        "engineering_max_requests_per_hour", "engineering_workers",
+        "engineering_max_requests_per_hour", "engineering_workers", "execution_workers",
+        "execution_max_active_per_project", "execution_max_active_per_workspace", "execution_max_running_per_workspace",
+        "execution_max_requests_per_hour",
     )
     @classmethod
     def _positive(cls, value: int) -> int:
