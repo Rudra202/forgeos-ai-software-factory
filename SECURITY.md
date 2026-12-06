@@ -66,6 +66,12 @@ forgeable. Policy (`forge-api/app/security/client_ip.py`):
   development every browser request therefore reaches the API from `127.0.0.1`, and all browser clients share
   one per-IP bucket (which is why the per-IP login limit is higher than the per-email one).
 
+**The ASGI server must not rewrite the client address.** uvicorn's default `--proxy-headers` trusts
+`X-Forwarded-For` from `127.0.0.1` and replaces the client address before ForgeOS sees the request, which
+re-opened the spoofing hole through the Next.js proxy (found in Phase 3.2 live validation; unit tests use an
+in-process client and could not see it). Every launch command uses `--no-proxy-headers`; a regression test
+checks the documented commands.
+
 **Deployment assumption:** in production, put a TLS-terminating edge proxy in front of the UI that
 **overwrites or appends** the real client address (e.g. nginx `proxy_set_header X-Forwarded-For
 $proxy_add_x_forwarded_for;`), and only then set `FORGE_TRUSTED_PROXIES` to the addresses of every proxy

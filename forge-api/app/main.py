@@ -1,7 +1,7 @@
 """FastAPI application factory.
 
 Run locally (see scripts/dev.ps1):
-    python -m uv run uvicorn app.main:app --app-dir forge-api --port 8000 --loop app.core.loop:selector_loop_factory
+    python -m uv run uvicorn app.main:app --app-dir forge-api --no-proxy-headers --port 8000 --loop app.core.loop:selector_loop_factory
 """
 
 from __future__ import annotations

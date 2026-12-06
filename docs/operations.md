@@ -14,11 +14,14 @@ Or run the pieces yourself:
 
 ```powershell
 ./scripts/migrate.ps1                                         # alembic upgrade head on FORGE_DATABASE_URL
-python -m uv run uvicorn app.main:app --app-dir forge-api --host 127.0.0.1 --port 8000 --loop app.core.loop:selector_loop_factory
+python -m uv run uvicorn app.main:app --app-dir forge-api --no-proxy-headers --host 127.0.0.1 --port 8000 --loop app.core.loop:selector_loop_factory
 corepack pnpm@12.26.0 --filter forge-ui dev                   # http://localhost:3000
 ```
 
 Keep `--loop app.core.loop:selector_loop_factory`: async psycopg needs a selector event loop on Windows.
+Keep `--no-proxy-headers`: by default uvicorn trusts `X-Forwarded-For` from `127.0.0.1` and rewrites the
+client address before ForgeOS sees it, which would let any browser forge its IP through the Next.js proxy.
+ForgeOS applies its own trusted-proxy policy (`FORGE_TRUSTED_PROXIES`) instead.
 Run **one** API process only (no `--workers N`, no second instance). See *Recovery* below.
 
 ## Test

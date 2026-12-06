@@ -98,3 +98,38 @@ def test_rotating_forged_forwarded_for_cannot_bypass_ip_login_limit(test_db_url,
         c.headers["X-Forwarded-For"] = "198.51.100.99"
         res = c.post(f"{API}/auth/login", json={"email": "spray-next@example.com", "password": PASSWORD})
         assert res.status_code == 429 and int(res.headers["Retry-After"]) > 0
+
+
+# --- the ASGI server must not rewrite the client address (Phase 3.2 live finding) ----------------
+
+def test_uvicorn_default_proxy_headers_would_defeat_the_policy() -> None:
+    """Documents why every launch uses --no-proxy-headers: uvicorn's default trusts XFF from 127.0.0.1."""
+    import asyncio
+
+    from uvicorn.config import Config
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    assert Config(app="app.main:app").proxy_headers is True  # the dangerous default
+    seen = {}
+
+    async def app(scope, receive, send):
+        seen["client"] = scope["client"]
+
+    scope = {"type": "http", "client": ("127.0.0.1", 50000), "scheme": "http",
+             "headers": [(b"x-forwarded-for", b"6.6.6.6")]}
+    asyncio.run(ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")(scope, None, None))
+    assert seen["client"][0] == "6.6.6.6"
+
+
+def test_every_documented_api_launch_disables_uvicorn_proxy_headers() -> None:
+    from app.core.config import REPO_ROOT
+
+    sources = ["scripts/dev.ps1", "docs/operations.md", "forge-api/README.md", "forge-api/app/main.py", "README.md"]
+    launches = []
+    for rel in sources:
+        for line in (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines():
+            if "uvicorn app.main:app" in line:
+                launches.append((rel, line))
+    assert launches, "no uvicorn launch commands found"
+    missing = [f"{rel}: {line.strip()}" for rel, line in launches if "--no-proxy-headers" not in line]
+    assert not missing, missing

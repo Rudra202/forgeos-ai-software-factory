@@ -46,7 +46,7 @@ Non-members always receive 404. All non-GET requests need `X-Forge-Request: 1`.
 ```powershell
 ./scripts/dev.ps1                 # from repo root: migrate + API + UI
 # API only:
-python -m uv run uvicorn app.main:app --app-dir forge-api --port 8000 --loop app.core.loop:selector_loop_factory
+python -m uv run uvicorn app.main:app --app-dir forge-api --no-proxy-headers --port 8000 --loop app.core.loop:selector_loop_factory
 ```
 
 The `--loop` flag matters on Windows: psycopg's async driver cannot use the default Proactor loop.
