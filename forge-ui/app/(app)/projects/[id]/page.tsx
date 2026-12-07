@@ -60,6 +60,9 @@ export default function ProjectPage() {
         <p className="mt-2 text-xs text-zinc-500">
           Created {formatDate(p.created_at)} · Updated {formatDate(p.updated_at)}
         </p>
+        <Link href={`/builder/${p.id}`} className="mt-2 inline-block text-sm text-indigo-600 hover:underline">
+          Open in App builder
+        </Link>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">

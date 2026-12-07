@@ -25,6 +25,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import __version__
 from app.api.routes import (
+    appbuilder,
     auth,
     catalog,
     engineering,
@@ -45,6 +46,7 @@ from app.security.credentials import CredentialCipher, CredentialError
 from app.security.csrf import CSRFMiddleware
 from app.security.rate_limit import LoginRateLimiter, RequestRateLimiter
 from app.services.analysis_worker import AnalysisWorker
+from app.services.appbuilder_worker import AppBuilderWorker
 from app.services.engineering_worker import EngineeringWorker
 from app.services.execution_worker import ExecutionWorker, record_environment
 from app.services.github import GitHubIntegration
@@ -138,6 +140,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             limits=intelligence_limits(settings), use_llm=settings.engineering_use_llm,
             workers=settings.engineering_workers,
         )
+    # App Builder: generation only (model call + validation + storage); generated code is never executed.
+    appbuilder_worker: AppBuilderWorker | None = None
+    if sync_maker is not None:
+        appbuilder_worker = AppBuilderWorker(
+            maker=sync_maker, provider=provider_selection.provider, simulated=provider_selection.simulated,
+            max_tokens=settings.llm_max_output_tokens, timeout_s=float(settings.app_builder_timeout_seconds),
+            workers=settings.app_builder_workers,
+        )
     # Sandbox provider follows execution_mode. Only a validated runtime may execute; none exists in this phase, so both
     # choices report BLOCKED (docker is detection only). Tests may replace app.state.sandbox_provider.
     sandbox_provider = build_sandbox_provider(settings.execution_mode)
@@ -171,6 +181,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await asyncio.to_thread(analysis_worker.start)  # includes interrupted-analysis recovery
         if engineering_worker is not None and app.state.active_lifespans == 1:
             await asyncio.to_thread(engineering_worker.start)  # includes interrupted-job recovery
+        if appbuilder_worker is not None and app.state.active_lifespans == 1:
+            await asyncio.to_thread(appbuilder_worker.start)  # includes interrupted-build recovery
         if execution_worker is not None and app.state.active_lifespans == 1:
             execution_worker.provider = app.state.sandbox_provider
             await asyncio.to_thread(execution_worker.start)  # includes interrupted-execution recovery
@@ -190,6 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await asyncio.to_thread(engineering_worker.stop)
                 if execution_worker is not None:
                     await asyncio.to_thread(execution_worker.stop)
+                if appbuilder_worker is not None:
+                    await asyncio.to_thread(appbuilder_worker.stop)
                 app.state.sessionmaker = None
             if engine is not None:
                 await engine.dispose()
@@ -217,6 +231,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.analysis_worker = analysis_worker
     app.state.engineering_worker = engineering_worker
     app.state.execution_worker = execution_worker
+    app.state.appbuilder_worker = appbuilder_worker
     app.state.sandbox_provider = sandbox_provider
     app.state.explain_limiter = RequestRateLimiter(settings.intelligence_explain_per_minute, 60)
     app.state.sync_maker = sync_maker
@@ -239,7 +254,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
 
     for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router, runs.router,
-                   github.router, intelligence.router, engineering.router, execution.router):
+                   github.router, intelligence.router, engineering.router, execution.router, appbuilder.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
 

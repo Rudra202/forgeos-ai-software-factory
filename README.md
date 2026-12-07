@@ -7,6 +7,11 @@ with six read-only intelligence agents whose findings link to exact source lines
 development task into a plan and a proposed patch for human review and approval (Phase 6), and apply an approved
 patch, as a separate confirmed step, to a ForgeOS-managed working copy with rollback (Phase 7).
 
+> **New: App Builder (prompt-to-app POC).** Describe an app at `/builder` and get a generated Next.js + React +
+> TypeScript project you can inspect, modify in conversation, restore and download as a ZIP. Real AI needs
+> `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY`; otherwise a labelled demo template is used. No live preview:
+> generated code is never executed. See [docs/app-builder.md](docs/app-builder.md).
+
 > **Status: Phase 7 — secure execution and patch application** (approved patches are applied, by a separate
 > confirmed request with fingerprint re-verification, to copy-on-write working copies with verified rollback; sandbox
 > architecture, policies and job orchestration are in place, but **test execution is BLOCKED**: no validated isolation
@@ -88,6 +93,7 @@ Open http://localhost:3000, register, and you land on your dashboard.
 | AI provider | **Mock** by default (`[MOCK]` output, `simulated=true`). Set `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY` for the real adapter; without a key it falls back to the labelled mock |
 | Decision engine | **Rules** (deterministic) by default; `mock` available; `jev` wraps the adapter with timeout + rule fallback (JEV API not yet documented, so rules answer) |
 | Code execution | **Disabled**; nothing is executed |
+| App Builder | **Real** persistence, validation, versions and ZIP export. Generation is **real AI** with an Anthropic key, otherwise a **labelled demo template**. Preview **unavailable** (no sandbox) |
 | GitHub | **Disabled** by default. `FORGE_GITHUB_PROVIDER=mock` runs the full connect → link → ingest → browse flow on labelled fixtures; `app` uses a real GitHub App (read-only: Contents + Metadata) and is **unverified live** until App credentials are supplied |
 | Repository snapshots | **Real** pipeline: tarball at an exact commit, validated and filtered in memory, stored read-only in PostgreSQL. Nothing from a repository is executed |
 
@@ -133,6 +139,7 @@ worker with a durable queue is future work.
 ## Docs
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
+- [App Builder](docs/app-builder.md)
 - [Execution engine](docs/execution-engine.md) · [Sandbox architecture](docs/sandbox-architecture.md) · [Patch application](docs/patch-application.md) · [Execution policies](docs/execution-policies.md) · [Execution operations](docs/execution-operations.md) · [Execution threat model](docs/execution-threat-model.md) · [Production readiness](docs/production-readiness.md)
 - [Engineering execution](docs/engineering-execution.md) · [Task planning](docs/task-planning.md) · [Patch generation](docs/patch-generation.md) · [Code review](docs/code-review.md) · [Approval workflow](docs/approval-workflow.md) · [Execution security](docs/execution-security.md)
 - [Repository intelligence](docs/repository-intelligence.md) · [Agent capabilities](docs/agent-capabilities.md) · [Evidence model](docs/evidence-model.md) · [Intelligence security](docs/security.md)

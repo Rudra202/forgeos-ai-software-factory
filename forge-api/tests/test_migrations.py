@@ -29,6 +29,7 @@ PHASE6_TABLES = {"engineering_tasks", "engineering_jobs", "engineering_task_even
                  "patch_review_findings", "patch_validation_results", "approval_records"}
 PHASE7_TABLES = {"execution_environments", "execution_policies", "working_copies", "working_copy_files",
                  "patch_applications", "applied_files", "rollback_records", "execution_jobs", "execution_logs"}
+APPBUILDER_TABLES = {"app_versions"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
 #: Composite indexes added by 0004 (run-history paging, event polling).
@@ -127,7 +128,7 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str, clean_db) -> N
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
         assert _tables(test_db_url) == (PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES
-                                        | PHASE6_TABLES | PHASE7_TABLES)
+                                        | PHASE6_TABLES | PHASE7_TABLES | APPBUILDER_TABLES)
         assert _rev3_columns(test_db_url) == REV3_COLUMNS and _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests
@@ -256,6 +257,23 @@ def test_0010_is_additive_and_constrains_network_installs_and_execution(test_db_
         ):
             with pytest.raises(Exception, match=constraint):
                 _scalar(test_db_url, sql)
+    finally:
+        command.upgrade(cfg, "head")
+        _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)
+
+
+def test_0011_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, clean_db) -> None:
+    cfg = _config(test_db_url)
+    marker = "migration-0011-marker@example.com"
+    try:
+        _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
+                             "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
+        assert APPBUILDER_TABLES <= _tables(test_db_url)
+        command.downgrade(cfg, "0010")
+        assert not APPBUILDER_TABLES & _tables(test_db_url) and PHASE7_TABLES <= _tables(test_db_url)
+        assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
+        command.upgrade(cfg, "0011")
+        assert APPBUILDER_TABLES <= _tables(test_db_url)
     finally:
         command.upgrade(cfg, "head")
         _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)

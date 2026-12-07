@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models. Import from here so Alembic sees every table."""
 
+from app.models.appbuilder import AppVersion
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.engineering import (
@@ -42,6 +43,7 @@ from app.models.runs import TERMINAL_RUN_STATUSES, Approval, RunEvent, StepRun, 
 from app.models.tenancy import ROLE_RANK, Project, Workspace, WorkspaceMember
 
 __all__ = [
+    "AppVersion",
     "AppliedFile",
     "ExecutionEnvironment",
     "ExecutionJob",

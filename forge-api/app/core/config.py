@@ -169,6 +169,15 @@ class Settings(BaseSettings):
     #: placeholders. Repository text sent to a provider is secret-redacted and marked untrusted.
     engineering_use_llm: bool = False
 
+    # --- app builder (docs/app-builder.md) -----------------------------------------------------------------------
+    #: Generation/modification/restore requests per user per hour (database-backed), queued + running builds per
+    #: workspace, worker threads, and the per-request model timeout. The builder uses the configured LLM provider;
+    #: without one it produces the clearly labelled demo template (never presented as AI output).
+    app_builder_max_requests_per_hour: int = 30
+    app_builder_max_active_per_workspace: int = 3
+    app_builder_workers: int = 1
+    app_builder_timeout_seconds: int = 300
+
     # --- execution and patch application (docs/execution-engine.md) --------------------------------------------
     # The sandbox provider follows ``execution_mode``: only a validated runtime may execute, and none exists yet.
     execution_workers: int = 1
@@ -229,7 +238,8 @@ class Settings(BaseSettings):
         "engineering_max_requests_per_hour", "engineering_workers", "engineering_max_active_jobs_per_workspace",
         "engineering_max_job_attempts", "execution_workers",
         "execution_max_active_per_project", "execution_max_active_per_workspace", "execution_max_running_per_workspace",
-        "execution_max_requests_per_hour",
+        "execution_max_requests_per_hour", "app_builder_max_requests_per_hour", "app_builder_max_active_per_workspace",
+        "app_builder_workers", "app_builder_timeout_seconds",
     )
     @classmethod
     def _positive(cls, value: int) -> int:

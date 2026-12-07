@@ -9,6 +9,7 @@ import type { User } from '@/lib/api';
 
 const NAV = [
   { href: '/dashboard', label: 'Dashboard' },
+  { href: '/builder', label: 'App builder' },
   { href: '/agents', label: 'Agents & workflows' },
 ];
 
