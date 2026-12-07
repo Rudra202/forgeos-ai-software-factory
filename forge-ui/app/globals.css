@@ -3,3 +3,57 @@
 :root {
   color-scheme: light dark;
 }
+
+/* ---- App Builder motion (restrained; disabled under prefers-reduced-motion) ---- */
+@theme {
+  --animate-fb-fade-in: fb-fade-in 180ms ease-out both;
+  --animate-fb-slide-up: fb-slide-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fb-slide-in-right: fb-slide-in-right 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fb-shimmer: fb-shimmer 1.4s linear infinite;
+  --animate-fb-indeterminate: fb-indeterminate 1.3s ease-in-out infinite;
+  --animate-fb-ping-soft: fb-ping-soft 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@keyframes fb-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fb-slide-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes fb-slide-in-right {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes fb-shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+@keyframes fb-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+@keyframes fb-ping-soft {
+  0% { transform: scale(1); opacity: 0.6; }
+  80%, 100% { transform: scale(2.2); opacity: 0; }
+}
+
+.fb-skeleton {
+  background-image: linear-gradient(90deg, rgb(0 0 0 / 0.05) 25%, rgb(0 0 0 / 0.1) 37%, rgb(0 0 0 / 0.05) 63%);
+  background-size: 400% 100%;
+}
+@media (prefers-color-scheme: dark) {
+  .fb-skeleton {
+    background-image: linear-gradient(90deg, rgb(255 255 255 / 0.04) 25%, rgb(255 255 255 / 0.09) 37%, rgb(255 255 255 / 0.04) 63%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fb-motion,
+  .fb-motion * {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

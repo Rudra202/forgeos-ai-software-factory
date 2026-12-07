@@ -8,6 +8,9 @@ running (also a partial unique index), and a modification or restore must name t
 (``base_version``); if the app moved on meanwhile the request is refused (409) instead of overwriting newer work.
 Restores create a NEW version that copies an older one, so history is never rewritten.
 
+Agent builds (0012): every agent event is stored in ``app_build_events`` and polled with ``list_events`` (keyset on
+``seq``). ``cancel`` ends a queued build at once, or asks a running build to stop at the next stage boundary.
+
 Generated code is stored and exported only. Nothing here (or in the worker) executes it.
 """
 
@@ -20,18 +23,19 @@ import zipfile
 from collections.abc import Callable
 from typing import Any
 
-from forge_control.appbuilder import STACK, AppFileError, files_from_json
-from sqlalchemy import func, select
+from forge_control.appbuilder import STACK, STAGES, AgentOptions, AppFileError, files_from_json
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import Conflict, DomainError, NotFound, TooManyRequests
-from app.models import AppVersion, Project, User, WorkspaceMember
+from app.models import AppBuildEvent, AppVersion, Project, User, WorkspaceMember
 from app.security import attempt_limits
 from app.services import audit
 from app.services.tenancy import create_project, project_access, workspace_access
 
-REQUEST_ACTIONS = ("appbuilder.generate", "appbuilder.modify", "appbuilder.restore")
+#: Audit actions that count toward ``app_builder_max_requests_per_hour`` (preview requests included).
+REQUEST_ACTIONS = ("appbuilder.generate", "appbuilder.modify", "appbuilder.restore", "appbuilder.preview_start")
 ACTIVE = ("queued", "running")
 PREVIEW_UNAVAILABLE = ("Live preview is unavailable: running generated code needs an isolated sandbox (container or VM "
                        "with no network, no host access and resource limits), and no validated sandbox exists on this "
@@ -43,8 +47,16 @@ class Unprocessable(DomainError):
     status_code = 422
 
 
-def status_info(provider_selection: Any, settings: Settings) -> dict[str, Any]:
+def max_model_calls(settings: Settings) -> int:
+    """Upper bound of provider calls per build: understand+plan, generate, review (optional), improve rounds."""
+    return AgentOptions(ai_review=settings.app_builder_ai_review,
+                        max_improve_rounds=settings.app_builder_max_improve_rounds).max_model_calls
+
+
+def status_info(provider_selection: Any, settings: Settings, preview_provider: Any) -> dict[str, Any]:
     simulated = bool(provider_selection.simulated)
+    caps = preview_provider.capabilities()
+    can_run = bool(caps.can_run())
     return {
         "mode": "demo" if simulated else "ai",
         "provider": "demo" if simulated else provider_selection.active,
@@ -57,17 +69,27 @@ def status_info(provider_selection: Any, settings: Settings) -> dict[str, Any]:
             + (f" (Current fallback reason: {provider_selection.fallback_reason}.)" if provider_selection.fallback_reason else "")
         ) if simulated else None,
         "stack": STACK,
-        "preview_available": False,
-        "preview_message": PREVIEW_UNAVAILABLE,
+        "preview_available": can_run,
+        "preview_message": caps.reason if can_run else PREVIEW_UNAVAILABLE,
         "max_requests_per_hour": settings.app_builder_max_requests_per_hour,
+        "agent": {"stages": list(STAGES), "ai_review": settings.app_builder_ai_review,
+                  "max_improve_rounds": settings.app_builder_max_improve_rounds,
+                  "max_model_calls": max_model_calls(settings)},
+        "preview": {"provider": caps.provider, "available": can_run, "reason": caps.reason,
+                    "missing": list(caps.missing)},
     }
 
 
-async def _limits(db: AsyncSession, user: User, workspace_id: uuid.UUID, settings: Settings) -> None:
+async def rate_limit(db: AsyncSession, user: User, settings: Settings) -> None:
+    """Per-user hourly limit over every App Builder request (builds, restores and previews)."""
     wait = await attempt_limits.retry_after(db, actions=REQUEST_ACTIONS, limit=settings.app_builder_max_requests_per_hour,
                                             window_seconds=3600, actor_id=user.id)
     if wait is not None:
         raise TooManyRequests("Too many App Builder requests. Try again later.", retry_after=wait)
+
+
+async def _limits(db: AsyncSession, user: User, workspace_id: uuid.UUID, settings: Settings) -> None:
+    await rate_limit(db, user, settings)
     active = (await db.execute(
         select(func.count(AppVersion.id)).join(Project, Project.id == AppVersion.project_id)
         .where(Project.workspace_id == workspace_id, AppVersion.status.in_(ACTIVE)))).scalar_one()
@@ -112,13 +134,17 @@ async def create_app(db: AsyncSession, user: User, *, workspace_id: uuid.UUID, n
 
 
 async def _queue(db: AsyncSession, user: User, project: Project, *, kind: str, prompt: str, base_version: int | None,
-                 ip: str | None) -> AppVersion:
+                 ip: str | None, source_version: int | None = None) -> AppVersion:
     row = AppVersion(project_id=project.id, version=await _next_version(db, project.id), kind=kind, status="queued",
-                     stack=STACK, prompt=prompt, base_version=base_version, created_by=user.id)
+                     stack=STACK, prompt=prompt, base_version=base_version,
+                     source_version=source_version if source_version is not None else base_version, created_by=user.id)
     db.add(row)
     await db.flush()
+    details: dict[str, Any] = {"version": row.version}
+    if row.source_version is not None and row.source_version != base_version:
+        details["from"] = row.source_version
     audit.record(db, f"appbuilder.{kind}", actor_id=user.id, ip=ip, workspace_id=project.workspace_id,
-                 target_type="project", target_id=project.id, details={"version": row.version})
+                 target_type="project", target_id=project.id, details=details)
     await db.commit()
     await db.refresh(row)
     return row
@@ -126,20 +152,30 @@ async def _queue(db: AsyncSession, user: User, project: Project, *, kind: str, p
 
 async def request_change(db: AsyncSession, user: User, project_id: uuid.UUID, *, prompt: str,
                          base_version: int | None, settings: Settings, ip: str | None,
-                         wake: Callable[[], None]) -> AppVersion:
-    """Queue a generation (no version yet) or a modification of ``base_version`` (must be the current version)."""
+                         wake: Callable[[], None], from_version: int | None = None) -> AppVersion:
+    """Queue a generation (no version yet) or a modification. ``base_version`` must be the current version (stale
+    guard); ``from_version`` optionally selects an earlier succeeded version whose files the change builds on."""
     project = await _lock_editable(db, user, project_id)
     await _limits(db, user, project.workspace_id, settings)
     current = await _current(db, project_id)
     if current is None:
-        if base_version is not None:
+        if base_version is not None or from_version is not None:
             raise Conflict("This app has no generated version yet.")
         row = await _queue(db, user, project, kind="generate", prompt=prompt, base_version=None, ip=ip)
     else:
         if base_version != current.version:
             raise Conflict(f"The app changed since you loaded it (current version is {current.version}). "
                            "Reload and try again.")
-        row = await _queue(db, user, project, kind="modify", prompt=prompt, base_version=current.version, ip=ip)
+        source = current.version
+        if from_version is not None and from_version != current.version:
+            found = (await db.execute(select(AppVersion.version).where(
+                AppVersion.project_id == project_id, AppVersion.version == from_version,
+                AppVersion.status == "succeeded"))).scalar()
+            if found is None:
+                raise NotFound("The selected version does not exist or has no files")
+            source = from_version
+        row = await _queue(db, user, project, kind="modify", prompt=prompt, base_version=current.version, ip=ip,
+                           source_version=source)
     wake()
     return row
 
@@ -164,11 +200,13 @@ async def restore(db: AsyncSession, user: User, project_id: uuid.UUID, version: 
     old = {f["path"]: f["content"] for f in current.files or []}
     row = AppVersion(project_id=project_id, version=await _next_version(db, project_id), kind="restore",
                      status="succeeded", stack=source.stack, prompt=f"Restore version {source.version}",
-                     base_version=current.version, files=source.files,
+                     base_version=current.version, source_version=source.version, files=source.files,
                      changed_paths=sorted(p for p, c in source_files.items() if old.get(p) != c),
                      deleted_paths=sorted(current_paths - set(source_files)),
                      summary=f"Restored the files of version {source.version}.", provider=source.provider,
                      model=source.model, simulated=source.simulated, created_by=user.id,
+                     stage="ready", progress=100, requirements=source.requirements, plan=source.plan,
+                     inspection=source.inspection, review=source.review, improved=False, model_calls=0,
                      started_at=func.now(), finished_at=func.now())
     db.add(row)
     await db.flush()
@@ -238,3 +276,40 @@ async def export_zip(db: AsyncSession, user: User, project_id: uuid.UUID, versio
                  target_type="project", target_id=project_id, details={"version": row.version})
     await db.commit()
     return buf.getvalue(), f"{root}.zip"
+
+
+async def list_events(db: AsyncSession, user: User, project_id: uuid.UUID, version: int, *, after: int,
+                      limit: int) -> tuple[list[AppBuildEvent], int, bool]:
+    """Events with ``seq > after`` in order. ``next_after`` is the last returned seq (or ``after``)."""
+    row = await version_detail(db, user, project_id, version)
+    events = list((await db.execute(select(AppBuildEvent).where(AppBuildEvent.version_id == row.id,
+                                                                AppBuildEvent.seq > after)
+                                    .order_by(AppBuildEvent.seq).limit(limit))).scalars())
+    next_after = events[-1].seq if events else after
+    return events, next_after, row.status not in ACTIVE
+
+
+async def cancel(db: AsyncSession, user: User, project_id: uuid.UUID, version: int, *, ip: str | None) -> AppVersion:
+    """Cancel a queued build now, or ask a running build to stop at its next stage boundary (it then ends
+    ``cancelled``; a model call already in flight is not interrupted but its result is discarded)."""
+    access = await project_access(db, user, project_id, "editor")
+    if access.project.status != "active":
+        raise Conflict("Archived projects are read-only")
+    row = await version_detail(db, user, project_id, version)
+    if row.status not in ACTIVE:
+        raise Conflict(f"Version {version} is not being built (status: {row.status}).")
+    done = (await db.execute(update(AppVersion).where(AppVersion.id == row.id, AppVersion.status == "queued")
+                             .values(status="cancelled", cancel_requested=True, error="Cancelled before the build started.",
+                                     finished_at=func.now()).returning(AppVersion.id))).scalar()
+    if done is None:
+        result = await db.execute(update(AppVersion).where(AppVersion.id == row.id, AppVersion.status == "running")
+                                  .values(cancel_requested=True).returning(AppVersion.id))
+        if result.scalar() is None:
+            await db.rollback()
+            raise Conflict(f"Version {version} finished before it could be cancelled.")
+    audit.record(db, "appbuilder.cancel", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
+                 target_type="project", target_id=project_id,
+                 details={"version": version, "was": "queued" if done is not None else "running"})
+    await db.commit()
+    await db.refresh(row)
+    return row

@@ -3,9 +3,26 @@
 Describe an application in plain language. ForgeOS generates a **Next.js + React + TypeScript** project as real
 source files, which you can inspect, refine in conversation, roll back and download as a ZIP.
 
-> **Status: internal POC.** Generation is real when an AI provider is configured (see below). Without one, the
-> builder runs in a clearly labelled **demo mode**. **Live preview is not available**: ForgeOS never executes
-> generated code, and no validated isolated sandbox exists on this host.
+> **Status: internal POC (App Builder 2.0).** Builds run as a staged **agent**: understand → plan → generate →
+> inspect → review → improve → ready. Generation is real AI when a provider is configured (see below); without one
+> the builder runs in a clearly labelled **demo mode**. **Live preview is BLOCKED**: ForgeOS never executes generated
+> code, and no validated isolated runtime exists on this host. See [app-builder-preview.md](app-builder-preview.md).
+
+## Agent workflow (2.0)
+
+| Stage | AI mode | Demo mode (`[DEMO]`, `simulated=true`) |
+|---|---|---|
+| Understand + plan | model call 1: requirements, pages, data models, file plan, tasks, decisions | deterministic requirements and template plan |
+| Generate | model call 2: files (strict JSON, validated) | demo template |
+| Inspect | **real static checks, nothing executed**: package.json scripts, dependency allow-list, unresolved relative imports, missing `'use client'`, placeholders, empty files, credential patterns | same, real |
+| Review | model call 3 (if `FORGE_APP_BUILDER_AI_REVIEW=true`): findings. A failed or malformed review is **non-fatal but visible** (warning event, `reviewed=false`; UI shows "Not reviewed") | skipped (labelled) |
+| Improve | model call 4, only for error findings (`FORGE_APP_BUILDER_MAX_IMPROVE_ROUNDS`, 0..2): changed files merged and revalidated; malformed output keeps the previous files | skipped (labelled) |
+| Ready | final validation and required files | same |
+
+At most 3 + rounds model calls per build (4 by default). Each event is stored (`app_build_events`, ≤500 per build)
+and streamed to the UI by polling (`GET .../events?after=<seq>`). Editors can **cancel** a build (it stops between
+stages and ends `cancelled`). A restart marks running builds `failed`. A change request can **improve an earlier
+version** (`from_version`); the stale-version guard (`base_version` = current) still applies.
 
 ## User journey
 
@@ -71,15 +88,27 @@ were not assumed or installed. The UI shows an explicit "Live preview unavailabl
 | `GET /projects/{id}/app/versions/{v}` | Version with all files | viewer |
 | `POST /projects/{id}/app/versions/{v}/restore` | `{base_version}` → new version with v's files | editor |
 | `GET /projects/{id}/app/versions/{v}/download` | ZIP of a successful version | viewer |
+| `GET /projects/{id}/app/versions/{v}/events?after=&limit=` | Agent events (keyset paging; `done` when finished) | viewer |
+| `POST /projects/{id}/app/versions/{v}/cancel` | Cancel a queued or running build | editor |
+| `POST /projects/{id}/app/versions/{v}/preview` | Request a preview. Recorded as `blocked` (reason + missing prerequisites) without a validated runtime | editor |
+| `GET /projects/{id}/app/preview` · `DELETE ...` | Latest preview status · stop it | viewer · editor |
 
-Data: table `app_versions` (migration `0011`, additive). Each row is both the build job and the immutable
-version snapshot.
+Data: table `app_versions` (migration `0011`, additive), extended by `0012` (additive: stage, progress,
+requirements, plan, inspection, review, improved, model_calls, cancel_requested, source_version, plus
+`app_build_events` and `app_previews`). Each version row is both the build job and the immutable snapshot.
+
+Settings (2.0): `FORGE_APP_BUILDER_AI_REVIEW` (true), `FORGE_APP_BUILDER_MAX_IMPROVE_ROUNDS` (1),
+`FORGE_APP_BUILDER_PREVIEW_PROVIDER` (`disabled`; `container` is detection only), and
+`FORGE_APP_BUILDER_PREVIEW_TTL_SECONDS` (900).
 
 ## Known limitations
 
-- Single stack (Next.js/React/TypeScript); no live preview; generated apps are not compiled or tested by ForgeOS.
-- One model call per request (non-streaming, ≤16k output tokens), so very large apps may come back truncated;
-  the version then fails with `truncated`. Modifications send the whole current version (up to 400k characters).
+- Single stack (Next.js/React/TypeScript). Live preview is BLOCKED (approval request in
+  [app-builder-preview.md](app-builder-preview.md)). Generated apps are never compiled, run or tested by ForgeOS;
+  "inspect" is static only.
+- Up to 4 non-streaming model calls per build (≤16k output tokens each), so very large apps may come back
+  truncated and the build fails with `truncated`. Modifications send the whole source version (up to 400k characters).
+- Real AI mode was tested only with scripted providers (no paid calls); the first live run will verify the prompts.
 - Builds run on a thread inside the single API process (same as the other workers); a restart marks in-flight
   builds failed.
 - No manual file editing in the UI; changes go through conversation or restore.

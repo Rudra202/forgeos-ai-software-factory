@@ -177,6 +177,14 @@ class Settings(BaseSettings):
     app_builder_max_active_per_workspace: int = 3
     app_builder_workers: int = 1
     app_builder_timeout_seconds: int = 300
+    #: Agent pipeline: AI review of the generated files, and how many improve rounds may follow error findings
+    #: (0..2). At most 3 + rounds model calls per build.
+    app_builder_ai_review: bool = True
+    app_builder_max_improve_rounds: int = 1
+    #: Preview runtime: ``disabled`` (default) or ``container`` (detection only; no runtime is validated, so previews
+    #: are recorded as ``blocked`` and nothing is ever executed). Preview records expire after the TTL.
+    app_builder_preview_provider: str = "disabled"
+    app_builder_preview_ttl_seconds: int = 900
 
     # --- execution and patch application (docs/execution-engine.md) --------------------------------------------
     # The sandbox provider follows ``execution_mode``: only a validated runtime may execute, and none exists yet.
@@ -239,12 +247,27 @@ class Settings(BaseSettings):
         "engineering_max_job_attempts", "execution_workers",
         "execution_max_active_per_project", "execution_max_active_per_workspace", "execution_max_running_per_workspace",
         "execution_max_requests_per_hour", "app_builder_max_requests_per_hour", "app_builder_max_active_per_workspace",
-        "app_builder_workers", "app_builder_timeout_seconds",
+        "app_builder_workers", "app_builder_timeout_seconds", "app_builder_preview_ttl_seconds",
     )
     @classmethod
     def _positive(cls, value: int) -> int:
         if value < 1:
             raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("app_builder_max_improve_rounds")
+    @classmethod
+    def _improve_rounds(cls, value: int) -> int:
+        if not 0 <= value <= 2:
+            raise ValueError("must be between 0 and 2")
+        return value
+
+    @field_validator("app_builder_preview_provider")
+    @classmethod
+    def _preview_provider(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in ("disabled", "container"):
+            raise ValueError("must be 'disabled' or 'container'")
         return value
 
     @field_validator("llm_provider")

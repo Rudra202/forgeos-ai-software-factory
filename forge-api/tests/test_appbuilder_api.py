@@ -1,6 +1,8 @@
 """App Builder API: prompt-to-app journey, modification, restore, ZIP export, isolation and failure handling.
 
-No network: "real AI" is a scripted provider marked simulated=False, injected into the worker.
+No network: "real AI" is a scripted provider marked simulated=False, injected into the worker. Since App Builder 2.0
+each build runs the agent pipeline: call 1 is understand+plan, call 2 generate, call 3 review (``Scripted`` answers
+with an empty review once its script is used up), and an improve call only follows error findings.
 """
 
 from __future__ import annotations
@@ -20,13 +22,14 @@ class Scripted(LLMProvider):
     name = "anthropic"
     model = "claude-test"
 
-    def __init__(self, *answers):
+    def __init__(self, *answers, default='{"findings": []}'):
         self.answers = list(answers)
+        self.default = default
         self.calls = []
 
     def complete(self, request):
         self.calls.append(request)
-        answer = self.answers.pop(0)
+        answer = self.answers.pop(0) if self.answers else self.default
         if isinstance(answer, Exception):
             raise answer
         return Completion(text=answer, provider="anthropic", model=self.model, usage={"output_tokens": 10})
@@ -37,7 +40,19 @@ def answer(files: dict[str, str], delete=(), summary="Done"):
                        "delete": list(delete)})
 
 
-APP = {"package.json": '{"name": "todo"}', "app/page.tsx": "export default function Page() { return <h1>Todo</h1>; }",
+def understanding(paths=("package.json", "app/page.tsx", "app/layout.tsx")):
+    return json.dumps({"purpose": "A todo list", "requirements": [{"kind": "functional", "text": "List todos"}],
+                       "pages": [{"route": "/", "purpose": "home"}],
+                       "plan": {"summary": "One page app", "files": [{"path": p, "purpose": "x"} for p in paths],
+                                "decisions": ["App Router"], "tasks": []}})
+
+
+def contents(call) -> str:
+    return "\n".join(m.content for m in call.messages)
+
+
+APP = {"package.json": '{"name": "todo", "scripts": {"dev": "next dev", "build": "next build"}, '
+                       '"dependencies": {"next": "15.0.0", "react": "19.0.0", "react-dom": "19.0.0"}}', "app/page.tsx": "export default function Page() { return <h1>Todo</h1>; }",
        "app/layout.tsx": "export default function L({children}) { return children; }", "README.md": "# Todo"}
 
 
@@ -107,10 +122,10 @@ def test_demo_journey_is_labelled(user_a):
 
 
 def test_real_generation_modification_restore_and_zip(app, user_a):
-    provider = Scripted(answer(APP, summary="Built a todo app"),
-                        answer({"app/page.tsx": "export default function Page() { return <h1>Blue</h1>; }",
-                                "components/Item.tsx": "export const Item = () => null;"},
-                               delete=["README.md"], summary="Made it blue"))
+    provider = Scripted(understanding(), answer(APP, summary="Built a todo app"), '{"findings": []}',
+                        understanding(), answer({"app/page.tsx": "export default function Page() { return <h1>Blue</h1>; }",
+                                                 "components/Item.tsx": "export const Item = () => null;"},
+                                                delete=["README.md"], summary="Made it blue"))
     use_provider(app, provider)
     ws = workspace(user_a)
     pid = create(user_a, ws["id"]).json()["project"]["id"]
@@ -118,14 +133,19 @@ def test_real_generation_modification_restore_and_zip(app, user_a):
     v1 = user_a.get(f"{API}/projects/{pid}/app/versions/1").json()
     assert v1["status"] == "succeeded" and v1["simulated"] is False
     assert v1["provider"] == "anthropic" and v1["model"] == "claude-test" and v1["summary"] == "Built a todo app"
-    assert "A todo list app with filters" in provider.calls[0].messages[-1].content
+    assert "A todo list app with filters" in contents(provider.calls[0])
+    assert len(provider.calls) == 3  # understand+plan, generate, review (no error findings, so no improve call)
 
     assert user_a.post(f"{API}/projects/{pid}/app/versions",
                        json={"prompt": "Make it blue", "base_version": 1}).status_code == 202
     app_state = wait(user_a, pid)
     assert app_state["current_version"] == 2
-    # The modification was generated against the saved version 1.
-    assert "Make it blue" in provider.calls[1].messages[-1].content and "version 1" in provider.calls[1].messages[-1].content
+    # The modification was generated against the saved version 1 (its files were sent with the generate call).
+    generate = provider.calls[4]
+    assert "Make it blue" in contents(generate) and "version 1" in contents(generate)
+    assert "Todo</h1>" in contents(generate)
+    v2_summary = app_state["versions"][0]
+    assert v2_summary["stage"] == "ready" and v2_summary["progress"] == 100 and v2_summary["model_calls"] == 3
     v2 = user_a.get(f"{API}/projects/{pid}/app/versions/2").json()
     assert v2["changed_paths"] == ["app/page.tsx", "components/Item.tsx"] and v2["deleted_paths"] == ["README.md"]
     assert "README.md" not in {f["path"] for f in v2["files"]}
@@ -167,7 +187,7 @@ def test_provider_failure_is_reported_not_faked(app, user_a):
     assert user_a.get(f"{API}/projects/{pid}/app/versions/1").json()["files"] == []
     assert user_a.get(f"{API}/projects/{pid}/app/versions/1/download").status_code == 409
     # With no successful version the next request is a fresh generation.
-    use_provider(app, Scripted(answer(APP)))
+    use_provider(app, Scripted(understanding(), answer(APP)))
     res = user_a.post(f"{API}/projects/{pid}/app/versions", json={"prompt": "Try again please"})
     assert res.status_code == 202 and res.json()["kind"] == "generate"
     assert wait(user_a, pid)["current_version"] == 2
@@ -181,7 +201,7 @@ def test_provider_failure_is_reported_not_faked(app, user_a):
     answer({"app/page.tsx": "only page"}),  # missing package.json
 ])
 def test_malformed_or_unsafe_output_is_rejected(app, user_a, bad):
-    use_provider(app, Scripted(bad))
+    use_provider(app, Scripted(understanding(), bad))
     ws = workspace(user_a)
     pid = create(user_a, ws["id"]).json()["project"]["id"]
     v1 = wait(user_a, pid)["versions"][0]

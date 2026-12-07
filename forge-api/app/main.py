@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from forge_control.appbuilder import build_preview_provider
 from forge_control.decisions import build_decision_engine
 from forge_control.execution import DisabledRunner
 from forge_control.execution.sandbox import build_sandbox_provider
@@ -140,13 +141,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             limits=intelligence_limits(settings), use_llm=settings.engineering_use_llm,
             workers=settings.engineering_workers,
         )
-    # App Builder: generation only (model call + validation + storage); generated code is never executed.
+    # App Builder: agent pipeline (model calls + static inspection + storage); generated code is never executed.
+    # Preview provider: detection only in this phase (no validated runtime), so previews are recorded as blocked.
+    preview_provider = build_preview_provider(settings.app_builder_preview_provider)
     appbuilder_worker: AppBuilderWorker | None = None
     if sync_maker is not None:
         appbuilder_worker = AppBuilderWorker(
             maker=sync_maker, provider=provider_selection.provider, simulated=provider_selection.simulated,
             max_tokens=settings.llm_max_output_tokens, timeout_s=float(settings.app_builder_timeout_seconds),
-            workers=settings.app_builder_workers,
+            workers=settings.app_builder_workers, ai_review=settings.app_builder_ai_review,
+            max_improve_rounds=settings.app_builder_max_improve_rounds, preview_provider=preview_provider,
         )
     # Sandbox provider follows execution_mode. Only a validated runtime may execute; none exists in this phase, so both
     # choices report BLOCKED (docker is detection only). Tests may replace app.state.sandbox_provider.
@@ -232,6 +236,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engineering_worker = engineering_worker
     app.state.execution_worker = execution_worker
     app.state.appbuilder_worker = appbuilder_worker
+    app.state.preview_provider = preview_provider
     app.state.sandbox_provider = sandbox_provider
     app.state.explain_limiter = RequestRateLimiter(settings.intelligence_explain_per_minute, 60)
     app.state.sync_maker = sync_maker

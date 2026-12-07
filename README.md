@@ -7,9 +7,10 @@ with six read-only intelligence agents whose findings link to exact source lines
 development task into a plan and a proposed patch for human review and approval (Phase 6), and apply an approved
 patch, as a separate confirmed step, to a ForgeOS-managed working copy with rollback (Phase 7).
 
-> **New: App Builder (prompt-to-app POC).** Describe an app at `/builder` and get a generated Next.js + React +
-> TypeScript project you can inspect, modify in conversation, restore and download as a ZIP. Real AI needs
-> `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY`; otherwise a labelled demo template is used. No live preview:
+> **New: App Builder 2.0 (prompt-to-app POC).** Describe an app at `/builder`. A staged agent (understand, plan,
+> generate, inspect, review, improve) builds a Next.js + React + TypeScript project while you watch its live activity;
+> then inspect, diff, modify in conversation, restore and download it as a ZIP. Real AI needs
+> `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY`; otherwise a labelled demo template is used. Live preview is BLOCKED (no isolated runtime on this host):
 > generated code is never executed. See [docs/app-builder.md](docs/app-builder.md).
 
 > **Status: Phase 7 — secure execution and patch application** (approved patches are applied, by a separate

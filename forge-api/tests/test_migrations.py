@@ -30,6 +30,10 @@ PHASE6_TABLES = {"engineering_tasks", "engineering_jobs", "engineering_task_even
 PHASE7_TABLES = {"execution_environments", "execution_policies", "working_copies", "working_copy_files",
                  "patch_applications", "applied_files", "rollback_records", "execution_jobs", "execution_logs"}
 APPBUILDER_TABLES = {"app_versions"}
+#: Tables added by 0012 (agent build events, preview lifecycle) and the columns it adds to app_versions.
+APPBUILDER2_TABLES = {"app_build_events", "app_previews"}
+APPBUILDER2_COLUMNS = {"source_version", "stage", "progress", "requirements", "plan", "inspection", "review",
+                       "improved", "model_calls", "cancel_requested"}
 #: Columns added by 0003 (step input snapshots, run retry metadata).
 REV3_COLUMNS = {("step_runs", "input"), ("workflow_runs", "retry_count"), ("workflow_runs", "last_retried_at")}
 #: Composite indexes added by 0004 (run-history paging, event polling).
@@ -128,7 +132,7 @@ def test_every_revision_downgrades_and_upgrades(test_db_url: str, clean_db) -> N
         assert _tables(test_db_url) == PHASE2_TABLES | PHASE3_TABLES and _rev3_columns(test_db_url) == set()
         command.upgrade(cfg, "head")
         assert _tables(test_db_url) == (PHASE2_TABLES | PHASE3_TABLES | PHASE4_TABLES | PHASE42_TABLES | PHASE5_TABLES
-                                        | PHASE6_TABLES | PHASE7_TABLES | APPBUILDER_TABLES)
+                                        | PHASE6_TABLES | PHASE7_TABLES | APPBUILDER_TABLES | APPBUILDER2_TABLES)
         assert _rev3_columns(test_db_url) == REV3_COLUMNS and _rev4_indexes(test_db_url) == REV4_INDEXES
     finally:
         command.upgrade(cfg, "head")  # never leave forgeos_test below head for later tests
@@ -276,4 +280,53 @@ def test_0011_is_additive_and_downgrade_keeps_existing_data(test_db_url: str, cl
         assert APPBUILDER_TABLES <= _tables(test_db_url)
     finally:
         command.upgrade(cfg, "head")
+        _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)
+
+
+def _columns(url: str, table: str) -> set[str]:
+    engine = create_engine(url, poolclass=pool.NullPool)
+    try:
+        return {c["name"] for c in inspect(engine).get_columns(table)}
+    finally:
+        engine.dispose()
+
+
+def test_0012_is_additive_and_downgrade_keeps_versions(test_db_url: str, clean_db) -> None:
+    """0012 adds columns with defaults and two tables; downgrade keeps every version row (cancelled -> failed)."""
+    cfg = _config(test_db_url)
+    marker = "migration-0012-marker@example.com"
+    try:
+        command.downgrade(cfg, "0011")
+        assert not APPBUILDER2_TABLES & _tables(test_db_url) and APPBUILDER_TABLES <= _tables(test_db_url)
+        assert not APPBUILDER2_COLUMNS & _columns(test_db_url, "app_versions")
+        uid = _scalar(test_db_url, "INSERT INTO users (id, email, display_name, password_hash) "
+                                   "VALUES (gen_random_uuid(), :e, 'Marker', 'x') RETURNING id", e=marker)
+        wid = _scalar(test_db_url, "INSERT INTO workspaces (id, name, description, owner_id) "
+                                   "VALUES (gen_random_uuid(), 'migration-0012-marker', '', :u) RETURNING id", u=uid)
+        pid = _scalar(test_db_url, "INSERT INTO projects (id, workspace_id, name, description, status, created_by) "
+                                   "VALUES (gen_random_uuid(), :w, 'M', '', 'active', :u) RETURNING id", w=wid, u=uid)
+        _scalar(test_db_url, "INSERT INTO app_versions (id, project_id, version, kind, status, stack, prompt) "
+                             "VALUES (gen_random_uuid(), :p, 1, 'generate', 'succeeded', 's', 'old row') RETURNING 1",
+                p=pid)
+        command.upgrade(cfg, "0012")
+        assert APPBUILDER2_TABLES <= _tables(test_db_url)
+        assert APPBUILDER2_COLUMNS <= _columns(test_db_url, "app_versions")
+        # The pre-existing row got the defaults and is untouched otherwise.
+        assert _scalar(test_db_url, "SELECT count(*) FROM app_versions WHERE project_id = :p AND status = 'succeeded' "
+                                    "AND progress = 0 AND model_calls = 0 AND NOT improved AND NOT cancel_requested "
+                                    "AND requirements = '[]'::jsonb AND plan IS NULL AND stage IS NULL "
+                                    "AND source_version IS NULL", p=pid) == 1
+        _scalar(test_db_url, "INSERT INTO app_versions (id, project_id, version, kind, status, stack, prompt) "
+                             "VALUES (gen_random_uuid(), :p, 2, 'modify', 'cancelled', 's', 'x') RETURNING 1", p=pid)
+        with pytest.raises(Exception):
+            _scalar(test_db_url, "UPDATE app_versions SET progress = 101 WHERE project_id = :p RETURNING 1", p=pid)
+        command.downgrade(cfg, "0011")
+        assert not APPBUILDER2_TABLES & _tables(test_db_url)
+        assert _scalar(test_db_url, "SELECT count(*) FROM app_versions WHERE project_id = :p", p=pid) == 2
+        assert _scalar(test_db_url, "SELECT error FROM app_versions WHERE project_id = :p AND version = 2", p=pid)             == "Cancelled"
+        assert _scalar(test_db_url, "SELECT status FROM app_versions WHERE project_id = :p AND version = 2", p=pid)             == "failed"
+        assert _scalar(test_db_url, "SELECT count(*) FROM users WHERE email = :e", e=marker) == 1
+    finally:
+        command.upgrade(cfg, "head")
+        _scalar(test_db_url, "DELETE FROM workspaces WHERE name = 'migration-0012-marker' RETURNING 1")
         _scalar(test_db_url, "DELETE FROM users WHERE email = :e RETURNING 1", e=marker)
