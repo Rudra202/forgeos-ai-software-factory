@@ -21,6 +21,8 @@ import type { Agent, AgentActivity, ApiError, Workflow } from '@/lib/api';
 import {
   ACTIVITY_SCOPE_NOTE,
   NO_ACTIVITY_TEXT,
+  NO_TRACE_TEXT,
+  aiModeOf,
   NO_FILTERS,
   agentActivityState,
   agentHref,
@@ -36,11 +38,12 @@ import {
   workflowsUsingAgent,
   type AgentFilters,
 } from '@/lib/agents';
+import { SELECTION_SCOPE_NOTE } from '@/lib/aiProviders';
 import { timeAgo } from '@/lib/dashboard';
 import { stepStatusMeta } from '@/lib/runs';
 
-const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600';
-const LINK = `rounded-sm text-indigo-600 hover:underline dark:text-indigo-400 ${FOCUS}`;
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
+const LINK = `rounded-sm text-accent hover:underline ${FOCUS}`;
 
 type LoadErr = Pick<ApiError, 'message' | 'status'>;
 
@@ -60,7 +63,7 @@ export function AgentsHeader() {
       actions={
         <Link
           href="/workflows"
-          className={`inline-flex items-center gap-1.5 rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800 ${FOCUS}`}
+          className={`inline-flex items-center gap-1.5 rounded-control border border-line-strong px-3 py-1.5 text-sm font-medium hover:bg-surface-muted ${FOCUS}`}
         >
           <Icon.Workflow /> Browse workflows
         </Link>
@@ -73,7 +76,7 @@ export function AgentGridSkeleton({ cards = 6 }: { cards?: number }) {
   return (
     <ul role="status" aria-label="Loading agents" className="grid grid-cols-[repeat(auto-fill,minmax(min(16rem,100%),1fr))] gap-3">
       {Array.from({ length: cards }, (_, i) => (
-        <li key={i} className="flex min-w-0 flex-col gap-2 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <li key={i} className="flex min-w-0 flex-col gap-2 rounded-card border border-line p-4">
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-3 w-1/3" />
           <Skeleton className="h-3 w-full" />
@@ -133,7 +136,7 @@ export function AgentDirectoryView({
       <section aria-label="Search and filters" className="flex min-w-0 flex-col gap-3">
         <label className="relative block min-w-0 sm:max-w-md">
           <span className="sr-only">Search agents</span>
-          <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-zinc-400">
+          <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-fg-subtle">
             <Icon.Search />
           </span>
           <input
@@ -141,12 +144,12 @@ export function AgentDirectoryView({
             value={filters.query}
             onChange={(e) => onQuery(e.target.value)}
             placeholder="Search name, key, description, capability or tool"
-            className={`w-full min-w-0 rounded-md border border-zinc-300 bg-white py-1.5 pr-3 pl-8 text-sm dark:border-zinc-700 dark:bg-zinc-900 ${FOCUS}`}
+            className={`w-full min-w-0 rounded-control border border-line-strong bg-surface py-1.5 pr-3 pl-8 text-sm ${FOCUS}`}
           />
         </label>
         <FacetChips label="Capability" values={capabilities} selected={filters.capabilities} onToggle={onToggleCapability} />
         <FacetChips label="Tool" values={tools} selected={filters.tools} onToggle={onToggleTool} />
-        <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-zinc-500">
+        <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-fg-muted">
           <p role="status" aria-live="polite">
             {filtered ? `${visible.length} of ${agents.length} agents match` : `${agents.length} agents`}
           </p>
@@ -159,9 +162,9 @@ export function AgentDirectoryView({
       </section>
 
       {groups.length === 0 ? (
-        <div className="rounded-md border border-dashed border-zinc-300 px-4 py-8 text-center text-sm dark:border-zinc-700">
+        <div className="rounded-control border border-dashed border-line-strong px-4 py-8 text-center text-sm">
           <p className="font-medium">No agents match these filters.</p>
-          <p className="mt-1 text-zinc-500">Try another search term or clear the filters.</p>
+          <p className="mt-1 text-fg-muted">Try another search term or clear the filters.</p>
           <div className="mt-3">
             <Button variant="secondary" onClick={onClear}>
               Clear filters
@@ -173,7 +176,7 @@ export function AgentDirectoryView({
           <section key={group.key} aria-labelledby={`group-${group.key}`} className="flex min-w-0 flex-col gap-3">
             <div className="min-w-0">
               <SectionHeader id={`group-${group.key}`} title={group.label} count={members.length} />
-              <p className="mt-0.5 text-xs break-words text-zinc-500">{group.description}</p>
+              <p className="mt-0.5 text-xs break-words text-fg-muted">{group.description}</p>
             </div>
             <AgentGrid agents={members} hrefFor={agentHref} />
           </section>
@@ -198,7 +201,7 @@ function FacetChips({
   return (
     <fieldset className="flex min-w-0 flex-wrap items-center gap-1.5">
       <legend className="sr-only">Filter by {label.toLowerCase()} (any selected)</legend>
-      <span aria-hidden className="mr-1 text-xs font-medium text-zinc-500">
+      <span aria-hidden className="mr-1 text-xs font-medium text-fg-muted">
         {label}
       </span>
       {values.map(({ value, count }) => {
@@ -212,12 +215,12 @@ function FacetChips({
             className={
               `inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs break-all motion-safe:transition-colors motion-safe:duration-150 ${FOCUS} ` +
               (on
-                ? 'border-indigo-600 bg-indigo-600 text-white dark:border-indigo-400 dark:bg-indigo-400 dark:text-zinc-950'
-                : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800')
+                ? 'border-accent bg-accent text-white'
+                : 'border-line-strong text-fg hover:bg-surface-muted')
             }
           >
             <span className="min-w-0">{value}</span>
-            <span className={on ? 'opacity-80' : 'text-zinc-400'}>{count}</span>
+            <span className={on ? 'opacity-80' : 'text-fg-subtle'}>{count}</span>
           </button>
         );
       })}
@@ -231,9 +234,9 @@ export function AgentNotFound({ agentKey }: { agentKey: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <Breadcrumbs items={[{ label: 'Agents', href: '/agents' }, { label: 'Not found' }]} />
-      <div className="rounded-md border border-dashed border-zinc-300 px-4 py-8 text-center dark:border-zinc-700">
+      <div className="rounded-control border border-dashed border-line-strong px-4 py-8 text-center">
         <h1 className="text-xl font-semibold tracking-tight">Agent not found</h1>
-        <p className="mx-auto mt-1 max-w-md text-sm break-all text-zinc-500">No registered agent has the key “{agentKey}”.</p>
+        <p className="mx-auto mt-1 max-w-md text-sm break-all text-fg-muted">No registered agent has the key “{agentKey}”.</p>
         <Link href="/agents" className={`mt-3 inline-block text-sm ${LINK}`}>
           Back to all agents
         </Link>
@@ -255,7 +258,7 @@ export function AgentDetailSkeleton() {
 
 function Panel({ title, id, count, children }: { title: string; id: string; count?: number; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-3 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-3 rounded-card border border-line bg-surface p-4 shadow-card">
       <SectionHeader id={id} title={title} count={count} />
       {children}
     </section>
@@ -266,10 +269,15 @@ export function AgentDetailView({
   agent,
   workflows,
   activity,
+  runsWith = null,
+  picker,
 }: {
   agent: Agent;
   workflows: Workflow[];
   activity: { status: 'loading' } | { status: 'error'; error: LoadErr; reload: () => void } | { status: 'ready'; data: AgentActivity };
+  /** "Runs with: …" from the current AI selection (see `runsWithText`); null hides it. */
+  runsWith?: string | null;
+  picker?: ReactNode;
 }) {
   const used = workflowsUsingAgent(workflows, agent.key);
   return (
@@ -290,7 +298,7 @@ export function AgentDetailView({
                 </Link>
               </Unavailable>
             ) : (
-              <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              <ul className="divide-y divide-line">
                 {used.map(({ workflow, steps }) => (
                   <li key={workflow.key} className="flex min-w-0 flex-col gap-1 py-2.5 first:pt-0 last:pb-0">
                     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -301,7 +309,7 @@ export function AgentDetailView({
                     </div>
                     <ul className="flex min-w-0 flex-col gap-1">
                       {steps.map((s) => (
-                        <li key={s.key} className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+                        <li key={s.key} className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-fg-muted">
                           <span className="min-w-0 break-words">
                             Step {s.position} of {workflow.steps.length}: {s.title}
                           </span>
@@ -318,6 +326,9 @@ export function AgentDetailView({
           </Panel>
         </div>
         <div className="flex min-w-0 flex-col gap-5">
+          <Panel title="AI" id="agent-ai">
+            <AgentAiSummary agent={agent} activity={activity} runsWith={runsWith} picker={picker} />
+          </Panel>
           <Panel title="Details" id="agent-details">
             <KeyValue
               items={[
@@ -329,7 +340,7 @@ export function AgentDetailView({
           </Panel>
           <Panel title="Capabilities" id="agent-capabilities" count={agent.capabilities.length}>
             {agent.capabilities.length === 0 ? (
-              <p className="text-sm text-zinc-500">None declared.</p>
+              <p className="text-sm text-fg-muted">None declared.</p>
             ) : (
               <div className="flex min-w-0 flex-wrap gap-1">
                 {agent.capabilities.map((c) => (
@@ -342,7 +353,7 @@ export function AgentDetailView({
           </Panel>
           <Panel title="Required tools" id="agent-tools" count={agent.required_tools.length}>
             {agent.required_tools.length === 0 ? (
-              <p className="text-sm text-zinc-500">None. This agent needs no tools.</p>
+              <p className="text-sm text-fg-muted">None. This agent needs no tools.</p>
             ) : (
               <ul className="flex min-w-0 flex-col gap-1">
                 {agent.required_tools.map((t) => (
@@ -355,6 +366,49 @@ export function AgentDetailView({
           </Panel>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * How the agent uses the model, which provider new jobs would use (the current selection, labelled as such) and
+ * where its reasoning can be read. Run traces live on run steps; nothing here is inferred.
+ */
+export function AgentAiSummary({
+  agent,
+  activity,
+  runsWith,
+  picker,
+}: {
+  agent: Agent;
+  activity: { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: AgentActivity };
+  runsWith: string | null;
+  /** The shared ProviderPicker (compact), to change the selection right here. */
+  picker?: ReactNode;
+}) {
+  const mode = aiModeOf(agent);
+  if (!mode) return <p className="text-sm text-fg-muted">This API does not report how the agent uses AI.</p>;
+  const recorded = activity.status === 'ready' && agentActivityState(activity.data, agent.key).kind === 'recorded';
+  return (
+    <div className="flex min-w-0 flex-col gap-2 text-sm">
+      <div>
+        <StatusPill tone={mode.tone}>{mode.label}</StatusPill>
+      </div>
+      <p className="break-words text-fg-muted">{mode.description}</p>
+      {runsWith && <p className="break-words text-fg">{runsWith}</p>}
+      {agent.ai_mode !== 'runner' && picker && (
+        <div className="flex min-w-0 flex-col gap-1">
+          {picker}
+          <p className="text-xs text-fg-subtle">{SELECTION_SCOPE_NOTE}</p>
+        </div>
+      )}
+      {agent.ai_mode !== 'runner' && (
+        <p className="break-words text-xs text-fg-subtle">
+          {recorded
+            ? 'Reasoning traces (provider, model, validated output) are shown on each run step. Open a run from Activity.'
+            : `${NO_TRACE_TEXT}.`}
+        </p>
+      )}
     </div>
   );
 }
@@ -398,11 +452,11 @@ export function AgentActivityPanel({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="min-w-0">
-        <h3 className="text-xs font-medium text-zinc-500">Active steps</h3>
+        <h3 className="text-xs font-medium text-fg-muted">Active steps</h3>
         {entry.active.length === 0 ? (
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">No step of this agent is running or awaiting approval.</p>
+          <p className="mt-1 text-sm text-fg-muted">No step of this agent is running or awaiting approval.</p>
         ) : (
-          <ul className="mt-1 divide-y divide-zinc-100 dark:divide-zinc-800">
+          <ul className="mt-1 divide-y divide-line">
             {entry.active.map((a) => {
               const meta = stepStatusMeta(a.status);
               return (
@@ -411,7 +465,7 @@ export function AgentActivityPanel({
                     <Link href={runHref(a.run_id)} className={`text-sm font-medium break-words ${LINK}`}>
                       {a.step_title}
                     </Link>
-                    <p className="min-w-0 text-xs break-words text-zinc-500">
+                    <p className="min-w-0 text-xs break-words text-fg-muted">
                       {a.project_name} · <span className="font-mono">{a.workflow_key}</span>
                       {a.since && <> · since {timeAgo(a.since, now)}</>}
                     </p>
@@ -424,11 +478,11 @@ export function AgentActivityPanel({
         )}
       </div>
       <div className="min-w-0">
-        <h3 className="text-xs font-medium text-zinc-500">
+        <h3 className="text-xs font-medium text-fg-muted">
           Finished steps, {windowText} <span className="font-normal">({finished})</span>
         </h3>
         {counts.length === 0 ? (
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">None in this window.</p>
+          <p className="mt-1 text-sm text-fg-muted">None in this window.</p>
         ) : (
           <ul className="mt-1.5 flex min-w-0 flex-wrap gap-1.5">
             {counts.map(({ status, count }) => {
@@ -444,7 +498,7 @@ export function AgentActivityPanel({
           </ul>
         )}
       </div>
-      <p className="text-xs break-words text-zinc-500">
+      <p className="text-xs break-words text-fg-muted">
         {entry.last_activity_at ? `Last activity ${timeAgo(entry.last_activity_at, now)}. ` : ''}
         {ACTIVITY_SCOPE_NOTE}
       </p>

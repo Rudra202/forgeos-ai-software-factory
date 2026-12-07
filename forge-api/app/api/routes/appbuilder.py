@@ -14,12 +14,15 @@ from app.schemas.appbuilder import (
     AppCreate,
     AppCreated,
     AppListItem,
+    ApprovalOut,
+    ApprovalRequest,
     AppOut,
     ChangeRequest,
     EventOut,
     EventPage,
     FileOut,
     PreviewOut,
+    RebuildRequest,
     RestoreRequest,
     StatusOut,
     VersionOut,
@@ -27,6 +30,7 @@ from app.schemas.appbuilder import (
 )
 from app.schemas.tenancy import ProjectOut
 from app.security.deps import DB, AppSettings, Client, CurrentUser
+from app.services import ai_providers
 from app.services import appbuilder as service
 from app.services import appbuilder_preview as previews
 
@@ -39,6 +43,10 @@ Version = Annotated[int, Path(ge=1, le=2_147_483_647)]
 def _wake(request: Request):
     worker = request.app.state.appbuilder_worker
     return worker.wake if worker is not None else (lambda: None)
+
+
+def _selection(request: Request, body) -> dict | None:
+    return ai_providers.validate_selection(getattr(request.app.state, "provider_pool", None), body.selection())
 
 
 def _project(p: Project, role: str) -> ProjectOut:
@@ -66,7 +74,7 @@ async def create_app(body: AppCreate, request: Request, user: CurrentUser, db: D
                      settings: AppSettings) -> AppCreated:
     project, role, version = await service.create_app(db, user, workspace_id=body.workspace_id, name=body.name,
                                                       prompt=body.prompt, settings=settings, ip=client.ip,
-                                                      wake=_wake(request))
+                                                      wake=_wake(request), selection=_selection(request, body))
     return AppCreated(project=_project(project, role), version=_summary(version))
 
 
@@ -83,7 +91,16 @@ async def request_change(project_id: uuid.UUID, body: ChangeRequest, request: Re
                          client: Client, settings: AppSettings) -> VersionSummaryOut:
     row = await service.request_change(db, user, project_id, prompt=body.prompt, base_version=body.base_version,
                                        settings=settings, ip=client.ip, wake=_wake(request),
-                                       from_version=body.from_version)
+                                       from_version=body.from_version, selection=_selection(request, body))
+    return _summary(row)
+
+
+@router.post(P + "/versions/{version}/rebuild", response_model=VersionSummaryOut, status_code=status.HTTP_202_ACCEPTED)
+async def rebuild_version(project_id: uuid.UUID, version: Version, request: Request, user: CurrentUser, db: DB,
+                          client: Client, settings: AppSettings, body: RebuildRequest | None = None) -> VersionSummaryOut:
+    """Rebuild a failed/cancelled latest version as a new version, optionally with another provider/model."""
+    row = await service.rebuild(db, user, project_id, version, settings=settings, ip=client.ip, wake=_wake(request),
+                                selection=_selection(request, body or RebuildRequest()))
     return _summary(row)
 
 
@@ -92,7 +109,16 @@ async def get_version(project_id: uuid.UUID, version: Version, user: CurrentUser
     v = await service.version_detail(db, user, project_id, version)
     files = [FileOut(path=f["path"], content=f["content"], size=len(f["content"].encode("utf-8"))) for f in v.files or []]
     return VersionOut(**_summary(v).model_dump(), files=files, requirements=v.requirements or [], plan=v.plan,
-                      inspection=v.inspection or [], review=v.review or [], improved=bool(v.improved))
+                      inspection=v.inspection or [], review=v.review or [], improved=bool(v.improved),
+                      approval=ApprovalOut.model_validate(await service.approval_state(db, project_id, version)))
+
+
+@router.post(P + "/versions/{version}/approval", response_model=ApprovalOut)
+async def decide_version(project_id: uuid.UUID, version: Version, body: ApprovalRequest, user: CurrentUser, db: DB,
+                         client: Client) -> ApprovalOut:
+    """Approve a generated version or request changes (sign-off only; generated code is never executed)."""
+    return ApprovalOut.model_validate(await service.decide(db, user, project_id, version, decision=body.decision,
+                                                           note=body.note, expected=body.expected, ip=client.ip))
 
 
 @router.post(P + "/versions/{version}/restore", response_model=VersionSummaryOut, status_code=status.HTTP_201_CREATED)

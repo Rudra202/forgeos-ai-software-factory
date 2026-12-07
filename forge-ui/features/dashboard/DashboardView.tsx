@@ -13,6 +13,7 @@ import {
   AttentionStrip,
   ListSkeleton,
   LoadError,
+  MetricStrip,
   Panel,
   PlatformSummary,
   QuickActions,
@@ -87,7 +88,7 @@ export function DashboardView() {
               onClick={refreshAll}
               aria-label="Refresh dashboard"
               title="Refresh dashboard"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg-subtle transition-colors duration-150 hover:bg-surface-muted hover:text-fg focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 focus-visible:ring-offset-surface focus-visible:outline-none"
             >
               <Icon.Refresh />
             </button>
@@ -99,7 +100,7 @@ export function DashboardView() {
         <div
           id="new-workspace"
           ref={createRef}
-          className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm motion-safe:animate-fb-fade-in dark:border-zinc-800 dark:bg-zinc-900"
+          className="rounded-lg border border-line bg-surface p-4 shadow-sm motion-safe:animate-fb-fade-in"
         >
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">New workspace</h2>
@@ -107,7 +108,7 @@ export function DashboardView() {
               type="button"
               aria-label="Close new workspace form"
               onClick={() => setCreating(false)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none dark:hover:bg-zinc-800"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 focus-visible:ring-offset-surface focus-visible:outline-none"
             >
               <Icon.Close />
             </button>
@@ -115,6 +116,14 @@ export function DashboardView() {
           <CreateWorkspaceForm onCreated={(ws) => router.push(`/workspaces/${ws.id}`)} />
         </div>
       )}
+
+      <MetricStrip
+        metrics={[
+          { label: 'Active runs', value: active.status === 'ready' ? active.data.length : null, href: '#active-runs', hint: 'Workflow runs in progress' },
+          { label: 'Recent failures', value: failed.status === 'ready' ? failed.data.length : null, cap: 5, hint: 'Latest failed runs' },
+          { label: 'Workspaces', value: workspaces.status === 'ready' ? workspaces.data.length : null, href: '#workspaces', hint: 'You are a member of' },
+        ]}
+      />
 
       <AttentionStrip items={attention} now={now} />
 

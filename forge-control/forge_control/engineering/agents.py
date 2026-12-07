@@ -11,15 +11,20 @@ error message.
 
 from __future__ import annotations
 
+import time
+import uuid
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from forge_control.agents.base import Agent, AgentSpec
+from forge_control.agents.reasoning import MAX_EVIDENCE_CHARS, failed_trace, reasoning_requested, with_reasoning
 from forge_control.contracts import ExecutionContext, StepInputs, StepResult, StepStatus
 from forge_control.engineering import generation, planning, review, understanding, validation
+from forge_control.engineering.generation import GenerationFailed
 from forge_control.engineering.proposals import ProposalReader, ProposalStore
 from forge_control.intelligence.access import BoundedSnapshotAccess, RepoSnapshotTool
 from forge_control.intelligence.analyzers.facts import Facts, compute_facts
+from forge_control.intelligence.redaction import redact
 from forge_control.repository import InvalidRepoPath
 
 REPO = "repo_snapshot"
@@ -48,11 +53,20 @@ class EngineeringAgent(Agent):
             summary, data = self.analyze(ctx, inputs, access, compute_facts(access))
         except InvalidRepoPath:
             return StepResult(status=StepStatus.FAILED, summary=f"{self.spec.name} failed", error="Invalid repository path")
+        except GenerationFailed as exc:  # AI enabled and the model gave nothing usable: fail, never a placeholder
+            trace = failed_trace(ctx, self.spec, inputs.step_key, exc.kind, str(exc), retryable=exc.retryable)
+            trace.update({k: v for k, v in (("provider", exc.provider), ("model", exc.model)) if v})
+            ctx.events.log("error", f"{self.spec.name}: model call failed ({exc.kind}, trace {trace['trace_id']})",
+                           step_key=inputs.step_key)
+            return StepResult(status=StepStatus.FAILED, summary=f"{self.spec.name}: model call failed ({exc.kind})",
+                              error=trace["error"], data={"trace": trace})
         except Exception as exc:  # noqa: BLE001 - never surface repository text in errors
             return StepResult(status=StepStatus.FAILED, summary=f"{self.spec.name} failed",
                               error=f"Internal error ({type(exc).__name__})")
-        return StepResult(status=StepStatus.SUCCEEDED, summary=summary[:500], data=data,
-                          simulated=bool(data.get("simulated", False)))
+        result = StepResult(status=StepStatus.SUCCEEDED, summary=summary[:500], data=data,
+                            simulated=bool(data.get("simulated", False)))
+        # Optional model reasoning over the evidence (params["use_llm"]); the deterministic result is kept.
+        return with_reasoning(ctx, inputs, self.spec, result)
 
     def analyze(self, ctx: ExecutionContext, inputs: StepInputs, access: BoundedSnapshotAccess,
                 facts: Facts) -> tuple[str, dict[str, Any]]:
@@ -125,6 +139,8 @@ class PlanReviewAgent(EngineeringAgent):
 
 
 class PatchGeneratorAgent(EngineeringAgent):
+    #: The proposal itself is the model's output when AI generation is on (placeholder only when it is off).
+    AI_MODE = "model"
     spec = _spec("patch_generator", "Patch Generator",
                  "Produces a proposed change set (unified diffs) for the planned files; never applies it.", {"code"},
                  {REPO, "proposal_store"})
@@ -138,11 +154,16 @@ class PatchGeneratorAgent(EngineeringAgent):
             raise ValueError("plan has no file changes")
         frameworks = {name for name, (area, *_r) in facts.frameworks.items() if area == "testing"}
         provider = ctx.provider if inputs.params.get("use_llm") else None
-        generation.generate(ctx.task, u, p, access, store, provider, frameworks)
+        started = time.monotonic()
+        meta = generation.generate(ctx.task, u, p, access, store, provider, frameworks)
         ws = store.workspace
         data = {"patch": {"generator": ws.generator, "simulated": ws.simulated, "summary": ws.summary, "notes": ws.notes,
                           "files": [f.summary() for f in ws.files.values()], "rejected": ws.rejected,
                           "digest": ws.digest()}, "simulated": ws.simulated}
+        if meta is not None:
+            data["trace"] = {"status": "succeeded", "trace_id": uuid.uuid4().hex[:16], "agent": self.spec.key,
+                             "step_key": inputs.step_key, **meta, "error_kind": None, "retryable": False, "error": None,
+                             "duration_ms": int((time.monotonic() - started) * 1000)}
         if not ws.files:
             raise ValueError("no file change could be proposed")
         return f"{len(ws.files)} file(s) proposed ({ws.generator})", data
@@ -163,11 +184,18 @@ class CodeReviewAgent(EngineeringAgent):
 
     def analyze(self, ctx, inputs, access, facts):
         u, p = plan_inputs(inputs)
-        findings = review.review(_reader_ws(ctx), p, u)
+        ws = _reader_ws(ctx)
+        findings = review.review(ws, p, u)
         counts: dict[str, int] = {}
         for f in findings:
             counts[f["severity"]] = counts.get(f["severity"], 0) + 1
-        return f"{len(findings)} review finding(s)", {"review": findings, "counts": counts}
+        data: dict[str, Any] = {"review": findings, "counts": counts}
+        if reasoning_requested(inputs):
+            # Bounded diff text for the model reviewer and the later security audit step (never applied).
+            diff = "\n".join(f.diff for f in ws.files.values())
+            data["diff_excerpt"] = redact(diff[:MAX_EVIDENCE_CHARS]).text
+            data["diff_truncated"] = len(diff) > MAX_EVIDENCE_CHARS
+        return f"{len(findings)} review finding(s)", data
 
 
 class ValidationAgent(EngineeringAgent):

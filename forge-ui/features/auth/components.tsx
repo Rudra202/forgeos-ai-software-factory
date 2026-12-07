@@ -45,7 +45,7 @@ export function LoginForm() {
   return (
     <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
       {expired && !formError && (
-        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <p className="rounded-md bg-warning-soft px-3 py-2 text-sm text-warning">
           Your session has expired. Please sign in again.
         </p>
       )}
@@ -55,9 +55,9 @@ export function LoginForm() {
       <Button type="submit" pending={pending}>
         Sign in
       </Button>
-      <p className="text-center text-sm text-zinc-500">
+      <p className="text-center text-sm text-fg-subtle">
         New to ForgeOS?{' '}
-        <Link href="/register" className="font-medium text-indigo-600 hover:underline">
+        <Link href="/register" className="font-medium text-accent hover:underline">
           Create an account
         </Link>
       </p>
@@ -109,9 +109,9 @@ export function RegisterForm() {
       <Button type="submit" pending={pending}>
         Create account
       </Button>
-      <p className="text-center text-sm text-zinc-500">
+      <p className="text-center text-sm text-fg-subtle">
         Already have an account?{' '}
-        <Link href="/login" className="font-medium text-indigo-600 hover:underline">
+        <Link href="/login" className="font-medium text-accent hover:underline">
           Sign in
         </Link>
       </p>

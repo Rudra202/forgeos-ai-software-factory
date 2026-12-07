@@ -207,19 +207,19 @@ export const Icon = {
 };
 
 const KIND_STYLE: Record<FileKind, { tag: string; cls: string }> = {
-  tsx: { tag: 'TSX', cls: 'text-sky-600 dark:text-sky-400' },
-  ts: { tag: 'TS', cls: 'text-blue-600 dark:text-blue-400' },
-  js: { tag: 'JS', cls: 'text-amber-600 dark:text-amber-400' },
-  json: { tag: '{}', cls: 'text-yellow-700 dark:text-yellow-400' },
-  css: { tag: '#', cls: 'text-pink-600 dark:text-pink-400' },
-  md: { tag: 'M↓', cls: 'text-zinc-600 dark:text-zinc-300' },
-  html: { tag: '<>', cls: 'text-orange-600 dark:text-orange-400' },
-  svg: { tag: 'SVG', cls: 'text-violet-600 dark:text-violet-400' },
-  config: { tag: '⚙', cls: 'text-zinc-500 dark:text-zinc-400' },
-  text: { tag: 'TXT', cls: 'text-zinc-500 dark:text-zinc-400' },
+  tsx: { tag: 'TSX', cls: 'text-fg-subtle' },
+  ts: { tag: 'TS', cls: 'text-fg-subtle' },
+  js: { tag: 'JS', cls: 'text-fg-subtle' },
+  json: { tag: '{}', cls: 'text-fg-subtle' },
+  css: { tag: '#', cls: 'text-fg-subtle' },
+  md: { tag: 'M↓', cls: 'text-fg-subtle' },
+  html: { tag: '<>', cls: 'text-fg-subtle' },
+  svg: { tag: 'SVG', cls: 'text-fg-subtle' },
+  config: { tag: '⚙', cls: 'text-fg-subtle' },
+  text: { tag: 'TXT', cls: 'text-fg-subtle' },
 };
 
-/** A compact, colour-coded file-type glyph (decorative; the type is also given as text where it matters). */
+/** A compact, neutral file-type glyph (the tag text carries the type; no per-type hues) (decorative; the type is also given as text where it matters). */
 export function FileGlyph({ kind }: { kind: FileKind }) {
   const s = KIND_STYLE[kind];
   return (

@@ -81,11 +81,11 @@ export default function SnapshotPage() {
           {ready && (
             <Card title="Files">
               <nav aria-label="Directory" className="mb-2 flex flex-wrap items-center gap-1 text-sm">
-                <button type="button" className="text-indigo-600 hover:underline" onClick={() => go({ path: '', file: null })}>{s.repository_full_name}</button>
+                <button type="button" className="text-accent hover:underline" onClick={() => go({ path: '', file: null })}>{s.repository_full_name}</button>
                 {pathSegments(dir).map((seg) => (
                   <span key={seg.path}>
                     {' / '}
-                    <button type="button" className="text-indigo-600 hover:underline" onClick={() => go({ path: seg.path, file: null })}>{seg.name}</button>
+                    <button type="button" className="text-accent hover:underline" onClick={() => go({ path: seg.path, file: null })}>{seg.name}</button>
                   </span>
                 ))}
                 {dir && <Button variant="ghost" onClick={() => go({ path: parentPath(dir), file: null })}>Up</Button>}
@@ -100,7 +100,7 @@ export default function SnapshotPage() {
           )}
           {ready && filePath && (
             <Card title={baseName(filePath)}>
-              <p className="mb-2 break-all text-xs text-zinc-500"><code>{filePath}</code></p>
+              <p className="mb-2 break-all text-xs text-fg-subtle"><code>{filePath}</code></p>
               {file.status === 'loading' && <LoadingState />}
               {file.status === 'error' && <ErrorState message={file.error.status === 404 ? 'File not found in this snapshot.' : file.error.message} onRetry={file.error.status === 404 ? undefined : file.reload} />}
               {file.status === 'ready' && file.data && <FileView file={file.data} highlight={highlight} />}
@@ -112,7 +112,7 @@ export default function SnapshotPage() {
             <SnapshotMetadata snapshot={s} />
           </Card>
           <Card title="Read-only">
-            <p className="text-sm text-zinc-500">
+            <p className="text-sm text-fg-subtle">
               A stored copy of the repository at one commit. Secret-looking files, dependency and build directories and
               VCS internals are never indexed. Nothing from the repository is executed.
             </p>

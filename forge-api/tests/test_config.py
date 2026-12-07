@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import Settings
+from app.core.config import SELECTABLE_PROVIDERS as ALL_PROVIDERS, Settings
 from app.main import UnsafeConfiguration, create_app
 
 DB = "postgresql+psycopg://forge:db-password-value@127.0.0.1:1/unused_test"
@@ -60,6 +60,33 @@ def test_production_never_falls_back_to_the_mock_provider() -> None:
 def test_llm_and_job_limit_settings_are_validated(field, value) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{field: value})
+
+
+def test_free_tier_presets_are_accepted_and_paid_openrouter_models_rejected() -> None:
+    s = Settings(_env_file=None, ai_enabled_providers=ALL_PROVIDERS, llm_provider=" OpenRouter ", llm_model="meta-llama/llama-3.3-70b-instruct:free")
+    assert s.llm_provider == "openrouter" and s.llm_model.endswith(":free")
+    assert Settings(_env_file=None, llm_provider="groq").llm_provider == "groq"
+    assert Settings(_env_file=None, llm_provider="groq", llm_model="openai/gpt-oss-120b").llm_model
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_provider="groq", llm_model="some-paid-model")
+    for paid in ("openai/gpt-4o", "anthropic/claude-opus-4"):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, ai_enabled_providers=ALL_PROVIDERS, llm_provider="openrouter", llm_model=paid)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_model="../../etc:free")
+
+
+def test_provider_credentials_per_provider_with_groq_fallback() -> None:
+    s = Settings(_env_file=None)
+    assert s.provider_credentials() == {"groq": None, "gemini": None, "openrouter": None}
+    assert s.gemini_free_tier_attested is False
+    s = Settings(_env_file=None, ai_enabled_providers=ALL_PROVIDERS, llm_provider="groq", llm_api_key="legacy-groq", gemini_api_key="g-key", openrouter_api_key=" ")
+    assert s.provider_credentials() == {"groq": "legacy-groq", "gemini": "g-key", "openrouter": None}
+    s = Settings(_env_file=None, llm_provider="groq", llm_api_key="legacy", groq_api_key="explicit")
+    assert s.provider_credentials()["groq"] == "explicit"
+    # The legacy key is never handed to a provider it was not configured for.
+    assert Settings(_env_file=None, llm_provider="anthropic", llm_api_key="claude").provider_credentials()["groq"] is None
+    assert "g-key" not in repr(Settings(_env_file=None, gemini_api_key="g-key"))
 
 
 def test_llm_and_job_limit_defaults_are_conservative() -> None:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -10,6 +12,9 @@ class AgentOut(BaseModel):
     capabilities: list[str]
     required_tools: list[str]
     version: str
+    #: How the agent uses the model gateway: model (its output is a model call), model_reasoning (evidence-backed
+    #: result plus model reasoning when AI is enabled) or runner (never calls a model).
+    ai_mode: Literal["model", "model_reasoning", "runner"]
 
 
 class WorkflowStepOut(BaseModel):

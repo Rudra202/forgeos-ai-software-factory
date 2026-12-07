@@ -5,6 +5,7 @@
  * `GET /agents/activity`, which is derived from workflow-run steps. Nothing here invents a state such as "idle".
  */
 
+import { defaultLabel, type ProviderSelection, type ProvidersResponse } from './aiProviders';
 import type { Agent, AgentActivity, StepStatus, Workflow } from './api';
 
 export type ResponsibilityKey = 'review' | 'testing' | 'docs' | 'repository' | 'planning' | 'code' | 'other';
@@ -158,3 +159,57 @@ export function orderedCounts(counts: AgentActivityEntry['counts']): { status: S
 export const NO_ACTIVITY_TEXT = 'No workflow-run activity recorded';
 export const ACTIVITY_SCOPE_NOTE =
   'Activity comes from workflow runs only. Agents that work inside repository-analysis or engineering jobs are not tracked per agent.';
+
+// ---- AI mode (from the registry's `ai_mode`; never guessed from keys) -------------------------------------------
+
+export type AiMode = NonNullable<Agent['ai_mode']>;
+
+export interface AiModeDef {
+  label: string;
+  description: string;
+  tone: 'accent' | 'neutral';
+}
+
+export const AI_MODES: Record<AiMode, AiModeDef> = {
+  model: {
+    label: 'Model-native',
+    description: 'Its output is a model call through the shared provider gateway, validated against a schema.',
+    tone: 'accent',
+  },
+  model_reasoning: {
+    label: 'Evidence + model reasoning',
+    description:
+      'Computes an evidence-backed result from the repository snapshot. With AI enabled it adds validated model reasoning; a model failure fails the step instead of being hidden.',
+    tone: 'accent',
+  },
+  runner: {
+    label: 'No model',
+    description: 'Never calls a model. It runs permitted checks through the execution runner.',
+    tone: 'neutral',
+  },
+};
+
+/** The agent's AI mode, or null when the API does not report one. */
+export function aiModeOf(agent: Pick<Agent, 'ai_mode'>): AiModeDef | null {
+  return agent.ai_mode && agent.ai_mode in AI_MODES ? AI_MODES[agent.ai_mode] : null;
+}
+
+/**
+ * "Runs with: …" for one agent. This is the CURRENT SELECTION (or server default) that new jobs would use, not a
+ * property of the agent; null for agents that never call a model or when the mode is unknown.
+ */
+export function runsWithText(
+  agent: Pick<Agent, 'ai_mode'>,
+  selection: ProviderSelection | null,
+  providers: ProvidersResponse | null,
+): string | null {
+  if (!agent.ai_mode || agent.ai_mode === 'runner') return null;
+  if (!providers) return 'Runs with: the current selection (loading…)';
+  if (selection) {
+    const info = providers.providers.find((p) => p.key === selection.provider);
+    return `Runs with: ${info?.label ?? selection.provider} · ${selection.model ?? info?.default_model ?? 'default model'} (your current selection)`;
+  }
+  return `Runs with: ${defaultLabel(providers.default).replace(/^Server default: /, '')} (server default)`;
+}
+
+export const NO_TRACE_TEXT = 'No run trace recorded';

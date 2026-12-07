@@ -11,12 +11,24 @@ threads in the single API process). For each job:
    overwriting newer work.
 
 Nothing is ever applied to a repository or working tree. Errors stored for users are generic.
+
+Provider selection and failed-step recovery (Phase 2, Contract C; no migration):
+
+* ``job.steps["_selection"]`` = ``{"provider", "model"}`` chosen for the job (validated by the API); the worker gets
+  the provider from ``pool`` (``ProviderPool``), else uses the server default ``provider``.
+* When a step fails because of the MODEL (its trace carries ``error_kind``), the run stops after that step and the
+  job PAUSES: status ``failed``, stage ``awaiting_provider``, and ``job.steps["_checkpoint"]`` holds the failed step,
+  the serialized results of every earlier step and (patch jobs) a bounded snapshot of the proposal workspace as it
+  was before the failed step. ``retry_job`` re-queues it, optionally with another provider, and the worker resumes at
+  the failed step: completed steps never re-run. Results are stored exactly as for an uninterrupted run (approval
+  gate unchanged; nothing is applied).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import logging
+import json
 import threading
 import uuid
 from typing import Any
@@ -24,7 +36,6 @@ from typing import Any
 from forge_control.contracts import ExecutionContext, LogLevel, StepResult, StepStatus
 from forge_control.decisions import DecisionEngine
 from forge_control.engineering import (
-    ENGINEERING_PLAN_WORKFLOW,
     ENGINEERING_REVIEW_WORKFLOW,
     ENGINEERING_VERSION,
     ProposalReader,
@@ -33,6 +44,7 @@ from forge_control.engineering import (
     build_engineering_registries,
     patch_workflow,
 )
+from forge_control.engineering.workflow import plan_workflow
 from forge_control.engineering.proposals import ProposedFile
 from forge_control.engineering.understanding import requirement_items
 from forge_control.execution import DisabledRunner
@@ -61,6 +73,63 @@ log = logging.getLogger("forgeos.engineering")
 
 INTERRUPTED = "Interrupted: the API stopped while this job ran. Retry it."
 DISCARDED = "The task changed while this job ran; its results were discarded. Request it again."
+AWAITING_PROVIDER = "awaiting_provider"
+#: Upper bound of a stored checkpoint (serialized step results + proposal snapshot). Larger → not resumable.
+MAX_CHECKPOINT_BYTES = 2_000_000
+
+
+def _validate_resume(workflow: Any, start: int, resumed: dict[str, StepResult]) -> None:
+    """A checkpoint may only seed exactly the steps before the failed one, each truly finished: succeeded/skipped, or
+    failed where that step is allowed to continue. Anything else is inconsistent (tampered or stale) → ValueError."""
+    if start < 1:
+        raise ValueError("checkpoint names the first step: nothing to resume")
+    before = workflow.steps[:start]
+    if set(resumed) != {st.key for st in before}:
+        raise ValueError("checkpoint steps do not match the steps before the failed step")
+    for st in before:
+        status = resumed[st.key].status
+        if status in (StepStatus.SUCCEEDED, StepStatus.SKIPPED):
+            continue
+        if status == StepStatus.FAILED and st.on_error == "continue":
+            continue
+        raise ValueError(f"checkpoint step '{st.key}' is not finished ({status})")
+
+
+def _checkpoint_codec() -> tuple[Any, Any] | None:
+    """T3's ``serialize_result``/``deserialize_result`` (Contract B), wherever they live; None if unavailable."""
+    for module in ("forge_control.checkpoint", "forge_control.contracts"):
+        try:
+            mod = __import__(module, fromlist=["serialize_result", "deserialize_result"])
+        except ImportError:
+            continue
+        ser, de = getattr(mod, "serialize_result", None), getattr(mod, "deserialize_result", None)
+        if callable(ser) and callable(de):
+            return ser, de
+    return None
+
+
+def _proposal_json(ws: ProposalWorkspace) -> dict[str, Any]:
+    """Proposal state without ``originals`` (re-read from the snapshot on resume)."""
+    return {"files": [dataclasses.asdict(f) for f in ws.files.values()], "rejected": list(ws.rejected),
+            "generator": ws.generator, "simulated": ws.simulated, "summary": ws.summary, "notes": list(ws.notes)}
+
+
+def _proposal_from_json(data: dict[str, Any], access: BoundedSnapshotAccess) -> ProposalWorkspace:
+    ws = ProposalWorkspace(generator=str(data.get("generator", "placeholder")), simulated=bool(data.get("simulated", True)),
+                           summary=str(data.get("summary", "")), notes=list(data.get("notes") or []),
+                           rejected=list(data.get("rejected") or []))
+    for raw in data.get("files") or []:
+        f = ProposedFile(**{**raw, "requirement_keys": tuple(raw.get("requirement_keys") or ()),
+                            "unit_keys": tuple(raw.get("unit_keys") or ())})
+        ws.files[f.path] = f
+        ws.originals[f.path] = access.read_raw(f.path) if f.change_type != "add" else None
+    return ws
+
+
+class _Paused(Exception):
+    def __init__(self, checkpoint: dict[str, Any], message: str) -> None:
+        super().__init__(message)
+        self.checkpoint = checkpoint
 
 
 class JobFailed(Exception):
@@ -76,11 +145,56 @@ class _Sink:
             self.errors.append(f"{step_key or 'engine'}: {message[:200]}")
 
 
+_REASONING_KEYS = ("status", "trace_id", "agent", "provider", "model", "simulated", "duration_ms", "error_kind",
+                   "retryable", "evidence_truncated")
+MAX_REASONING_OUTPUT_CHARS = 2_000
+
+
+def _reasoning_summary(trace: Any) -> dict[str, Any] | None:
+    """Bounded copy of a step's AI reasoning trace for display (model output is untrusted text, never executed)."""
+    if not isinstance(trace, dict):
+        return None
+    out = {k: trace[k] for k in _REASONING_KEYS if k in trace and isinstance(trace[k], (str, int, float, bool, type(None)))}
+    usage = trace.get("usage")
+    if isinstance(usage, dict):
+        out["usage"] = {k: v for k, v in usage.items() if isinstance(k, str) and isinstance(v, int)}
+    if trace.get("error"):
+        out["error"] = str(trace["error"])[:300]
+    if trace.get("output") is not None:
+        out["output"] = json.dumps(trace["output"], default=str)[:MAX_REASONING_OUTPUT_CHARS]
+    return out
+
+
+_PROMPTED_NON_OUTPUT = frozenset({"provider", "model", "simulated", "trace", "reasoning", "diff_excerpt", "diff_truncated"})
+
+
+def _trace_of(result: StepResult) -> dict[str, Any] | None:
+    """``data["reasoning"]`` (deterministic agents with model reasoning) or, for prompted agents, ``data["trace"]``
+    combined with their top-level provider/model/simulated fields."""
+    data = result.data if isinstance(result.data, dict) else {}
+    if isinstance(data.get("reasoning"), dict):
+        return data["reasoning"]
+    if isinstance(data.get("trace"), dict):
+        meta = {k: data[k] for k in ("provider", "model", "simulated") if k in data}
+        succeeded = str(result.status) == "succeeded"
+        # A prompted agent's validated output fields sit at the top level of ``data`` beside its trace.
+        output = {k: v for k, v in data.items() if k not in _PROMPTED_NON_OUTPUT} if succeeded else None
+        return {**data["trace"], **meta, "status": "succeeded" if succeeded else "failed", "output": output or None,
+                "error": result.error if not succeeded else None}
+    return None
+
+
 class _Hooks:
-    def __init__(self, maker: sessionmaker[Session], job_id: uuid.UUID, total: int) -> None:
+    def __init__(self, maker: sessionmaker[Session], job_id: uuid.UUID, total: int, *,
+                 steps: dict[str, Any] | None = None, snapshot: Any = None) -> None:
         self._maker, self._id, self._total = maker, job_id, total
         self.results: dict[str, StepResult] = {}
-        self.steps: dict[str, Any] = {}
+        #: Existing entries to keep (``_selection``; completed steps' entries on a resume). Never ``_checkpoint``.
+        self.steps: dict[str, Any] = {k: v for k, v in (steps or {}).items() if k != "_checkpoint"}
+        self._snapshot = snapshot
+        self.before_step: dict[str, Any] | None = None
+        #: (step key, error kind) of the first step that failed because of the model: the run stops there.
+        self.paused: tuple[str, str] | None = None
 
     def _save(self, **values: Any) -> None:
         with self._maker() as s:
@@ -88,17 +202,35 @@ class _Hooks:
             s.commit()
 
     def step_started(self, step: StepDef, attempt: int) -> None:
+        if self._snapshot is not None and attempt == 1:
+            self.before_step = self._snapshot()
         self.steps[step.key] = {"title": step.title, "status": "running", "attempt": attempt}
         self._save(stage=step.title[:64], progress=min(95, int(len(self.results) * 100 / self._total)))
 
     def step_finished(self, step: StepDef, result: StepResult, attempts: int) -> None:
         self.results[step.key] = result
-        self.steps[step.key] = {"title": step.title, "status": str(result.status), "summary": result.summary[:300],
-                                "error": (result.error or "")[:300] or None, "simulated": result.simulated}
+        entry = {"title": step.title, "status": str(result.status), "summary": result.summary[:300],
+                 "error": (result.error or "")[:300] or None, "simulated": result.simulated}
+        trace = _trace_of(result)
+        if reasoning := _reasoning_summary(trace):
+            entry["reasoning"] = reasoning
+        self.steps[step.key] = entry
+        if result.status is StepStatus.FAILED and isinstance(trace, dict) and trace.get("error_kind") and self.paused is None:
+            self.paused = (step.key, str(trace["error_kind"])[:32])
         self._save()
 
     def cancel_requested(self) -> bool:
-        return False
+        # A model failure stops the run before the next step (the job pauses for a provider switch).
+        return self.paused is not None
+
+
+@dataclasses.dataclass
+class _Run:
+    """Per-job execution inputs: the provider to use, the job's stored ``steps`` and a resumable checkpoint."""
+
+    provider: LLMProvider
+    steps: dict[str, Any] = dataclasses.field(default_factory=dict)
+    checkpoint: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -108,6 +240,8 @@ class EngineeringWorker:
     decisions: DecisionEngine
     limits: AccessLimits
     use_llm: bool = False
+    #: ``ProviderPool`` (Contract A) for per-job selections; None = only the server default provider.
+    pool: Any = None
     workers: int = 1
     poll_seconds: float = 2.0
     _threads: list[threading.Thread] = dataclasses.field(default_factory=list)
@@ -213,11 +347,20 @@ class EngineeringWorker:
                     raise JobFailed("The task was cancelled")
                 request = f"{task.title}\n\n{task.description}"
                 snapshot_id = snapshot.id
+                steps = dict(job.steps or {})
+            provider = self._provider_for(steps.get("_selection"))
+            checkpoint = steps.get("_checkpoint") if isinstance(steps.get("_checkpoint"), dict) else None
+            if not (checkpoint and checkpoint.get("resumable") is True):
+                checkpoint = None
+                steps = {k: v for k, v in steps.items() if k.startswith("_") and k != "_checkpoint"}
             access = BoundedSnapshotAccess(DbSnapshotReader(self.maker, snapshot_id), self.limits)
+            run = _Run(provider=provider, steps=steps, checkpoint=checkpoint)
             if kind == "plan":
-                self._plan(job_id, request, access)
+                self._plan(job_id, request, access, run)
             else:
-                self._patch(job_id, kind, request, access)
+                self._patch(job_id, kind, request, access, run)
+        except _Paused as exc:
+            self._pause(job_id, exc.checkpoint, str(exc))
         except JobFailed as exc:
             self._fail(job_id, str(exc))
         except SnapshotNotReady:
@@ -226,9 +369,83 @@ class EngineeringWorker:
             log.exception("Engineering job %s crashed", job_id)
             self._fail(job_id, f"Internal error ({type(exc).__name__})")
 
-    def _ctx(self, request: str, tools: Any, job_id: uuid.UUID, project_id: str, sink: _Sink) -> ExecutionContext:
+    def _provider_for(self, selection: Any) -> LLMProvider:
+        if not isinstance(selection, dict) or not selection.get("provider"):
+            return self.provider
+        if self.pool is None:
+            raise JobFailed("The selected AI provider is not available on this server. Retry with the default provider.")
+        try:
+            return self.pool.get(str(selection["provider"]), selection.get("model"))
+        except ValueError as exc:  # ProviderUnavailable / PaidModelBlocked / unknown: messages never contain keys
+            raise JobFailed(f"The selected AI provider is not available: {str(exc)[:200]}") from None
+
+    def _ctx(self, request: str, tools: Any, job_id: uuid.UUID, project_id: str, sink: _Sink,
+             provider: LLMProvider | None = None) -> ExecutionContext:
         return ExecutionContext(run_id=str(job_id), project_id=project_id, task=request[:10_000], events=sink,
-                                provider=self.provider, decisions=self.decisions, tools=tools, runner=DisabledRunner())
+                                provider=provider or self.provider, decisions=self.decisions, tools=tools,
+                                runner=DisabledRunner())
+
+    @staticmethod
+    def _resume_point(job_id: uuid.UUID, workflow: Any, run: "_Run") -> tuple[int, dict[str, StepResult]]:
+        """(index of the step to start at, restored results of the steps before it); (0, {}) = run from the start."""
+        keys = [st.key for st in workflow.steps]
+        codec = _checkpoint_codec()
+        cp = run.checkpoint
+        if cp is None or codec is None or cp.get("failed_step") not in keys:
+            return 0, {}
+        try:
+            resumed = {k: codec[1](v) for k, v in (cp.get("completed") or {}).items()}
+            start = keys.index(cp["failed_step"])
+            _validate_resume(workflow, start, resumed)
+        except Exception:  # noqa: BLE001 - unreadable/inconsistent checkpoint: run the whole workflow again
+            log.warning("Engineering job %s: checkpoint unreadable; running from the start", job_id)
+            return 0, {}
+        return start, resumed
+
+    def _execute(self, job_id: uuid.UUID, workflow: Any, registries: Any, request: str, run: "_Run", *,
+                 seed: dict[str, StepResult] | None = None, snapshot: Any = None,
+                 resume: tuple[int, dict[str, StepResult]] | None = None) -> _Hooks:
+        """Run (or resume) the workflow. Raises ``_Paused`` when a step failed because of the model. ``resume`` is a
+        precomputed ``_resume_point`` (the patch path needs it before building its workspace)."""
+        previous: dict[str, StepResult] = dict(seed or {})
+        start, resumed = resume if resume is not None else self._resume_point(job_id, workflow, run)
+        codec = _checkpoint_codec()
+        previous.update(resumed)
+        steps = run.steps if start else {k: v for k, v in run.steps.items() if k.startswith("_")}
+        hooks = _Hooks(self.maker, job_id, len(workflow.steps), steps=steps, snapshot=snapshot)
+        hooks.results.update(resumed)
+        ctx = self._ctx(request, registries.tools, job_id, "", _Sink(), run.provider)
+        WorkflowEngine(registries.agents).run(workflow, ctx, hooks, start_index=start, previous=previous or None)
+        if hooks.paused is not None:
+            raise self._paused(hooks, workflow, codec, run)
+        return hooks
+
+    @staticmethod
+    def _paused(hooks: _Hooks, workflow: Any, codec: Any, run: "_Run") -> _Paused:
+        step_key, kind = hooks.paused
+        keys = [st.key for st in workflow.steps]
+        title = next((st.title for st in workflow.steps if st.key == step_key), step_key)
+        selection = run.steps.get("_selection") if isinstance(run.steps.get("_selection"), dict) else {}
+        failed = hooks.steps.get(step_key) if isinstance(hooks.steps.get(step_key), dict) else {}
+        checkpoint: dict[str, Any] = {"failed_step": step_key, "error_kind": kind, "resumable": False,
+                                      "provider": getattr(run.provider, "name", None) or selection.get("provider"),
+                                      "model": getattr(run.provider, "model", None),
+                                      # The step's own error (already bounded; never model output or code), kept so a
+                                      # later retry that overwrites the step does not erase why the job paused.
+                                      "error": (str(failed.get("error") or "")[:200] or None)}
+        if codec is not None:
+            before = keys[:keys.index(step_key)]
+            try:
+                checkpoint["completed"] = {k: codec[0](hooks.results[k]) for k in before if k in hooks.results}
+                checkpoint["proposal"] = hooks.before_step
+                checkpoint["resumable"] = len(json.dumps(checkpoint, default=str)) <= MAX_CHECKPOINT_BYTES
+            except Exception:  # noqa: BLE001 - not serialisable: the retry re-runs everything
+                log.warning("Could not checkpoint step results; the retry will start over")
+            if not checkpoint["resumable"]:
+                checkpoint.pop("completed", None)
+                checkpoint.pop("proposal", None)
+        return _Paused(checkpoint, f"Paused at '{title}': the AI model failed ({kind}). Choose another provider and "
+                                   "resume; completed steps will not run again.")
 
     @staticmethod
     def _step_error(hooks: _Hooks, keys: tuple[str, ...]) -> str | None:
@@ -240,10 +457,11 @@ class EngineeringWorker:
                 return f"{r.summary}: {r.error}"[:500]
         return None
 
-    def _plan(self, job_id: uuid.UUID, request: str, access: BoundedSnapshotAccess) -> None:
+    def _plan(self, job_id: uuid.UUID, request: str, access: BoundedSnapshotAccess, run: "_Run | None" = None) -> None:
+        run = run or _Run(provider=self.provider)
         registries = build_engineering_registries(RepoSnapshotTool(access))
-        hooks = _Hooks(self.maker, job_id, len(ENGINEERING_PLAN_WORKFLOW.steps))
-        WorkflowEngine(registries.agents).run(ENGINEERING_PLAN_WORKFLOW, self._ctx(request, registries.tools, job_id, "", _Sink()), hooks)
+        workflow = plan_workflow(self.use_llm)
+        hooks = self._execute(job_id, workflow, registries, request, run)
         error = self._step_error(hooks, ("understand", "decompose", "context", "plan"))
         if error:
             raise JobFailed(error)
@@ -281,7 +499,9 @@ class EngineeringWorker:
                               requirements=len(understanding.get("functional", []))))
             s.commit()
 
-    def _patch(self, job_id: uuid.UUID, kind: str, request: str, access: BoundedSnapshotAccess) -> None:
+    def _patch(self, job_id: uuid.UUID, kind: str, request: str, access: BoundedSnapshotAccess,
+               run: "_Run | None" = None) -> None:
+        run = run or _Run(provider=self.provider)
         with self.maker() as s:
             job = s.get(EngineeringJob, job_id)
             plan_row = s.scalar(select(TaskPlanVersion).where(TaskPlanVersion.task_id == job.task_id,
@@ -300,11 +520,14 @@ class EngineeringWorker:
                     raise JobFailed("The patch version no longer exists")
                 files = s.scalars(select(PatchFile).where(PatchFile.patch_id == existing.id).order_by(PatchFile.position)).all()
                 ws = self._workspace(existing, files, access)
-        registries = build_engineering_registries(RepoSnapshotTool(access), ProposalStore(ws, access), ProposalReader(ws))
         workflow = ENGINEERING_REVIEW_WORKFLOW if kind == "review" else patch_workflow(self.use_llm)
-        hooks = _Hooks(self.maker, job_id, len(workflow.steps))
-        WorkflowEngine(registries.agents).run(workflow, self._ctx(request, registries.tools, job_id, "", _Sink()), hooks,
-                                              previous=seed)
+        resume = self._resume_point(job_id, workflow, run)
+        # Restore the partial proposal only when the run really resumes; a run from the start begins with no files.
+        if kind == "patch" and resume[0] and run.checkpoint and isinstance(run.checkpoint.get("proposal"), dict):
+            ws = _proposal_from_json(run.checkpoint["proposal"], access)
+        registries = build_engineering_registries(RepoSnapshotTool(access), ProposalStore(ws, access), ProposalReader(ws))
+        hooks = self._execute(job_id, workflow, registries, request, run, seed=seed,
+                              snapshot=(lambda: _proposal_json(ws)) if kind == "patch" else None, resume=resume)
         if kind == "patch":
             error = self._step_error(hooks, ("patch",))
             if error:
@@ -417,3 +640,25 @@ class EngineeringWorker:
                 s.commit()
         except Exception:  # noqa: BLE001 - DB unreachable: startup recovery marks it interrupted
             log.exception("Could not record failure of engineering job %s", job_id)
+
+    def _pause(self, job_id: uuid.UUID, checkpoint: dict[str, Any], message: str) -> None:
+        """Model failure: end the job ``failed`` at stage ``awaiting_provider`` with a resumable checkpoint."""
+        try:
+            with self.maker() as s:
+                job = s.get(EngineeringJob, job_id, with_for_update=True)
+                if job is None or job.status != "running":
+                    return
+                task = s.get(EngineeringTask, job.task_id, with_for_update=True)
+                checkpoint = {**checkpoint, "task_version": job.task_version}
+                job.steps = {**(job.steps or {}), "_checkpoint": checkpoint}
+                job.status, job.error, job.finished_at, job.stage = "failed", message[:1000], func.now(), AWAITING_PROVIDER
+                s.flush()
+                if task is not None:
+                    self._refresh(s, task)
+                    s.add(state.event(task.id, "job_paused", None, job_kind=job.kind, job_id=str(job.id),
+                                      failed_step=checkpoint.get("failed_step"), error_kind=checkpoint.get("error_kind"),
+                                      error=checkpoint.get("error"), provider=checkpoint.get("provider"),
+                                      resumable=bool(checkpoint.get("resumable"))))
+                s.commit()
+        except Exception:  # noqa: BLE001
+            log.exception("Could not record pause of engineering job %s", job_id)

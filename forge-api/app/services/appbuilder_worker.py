@@ -62,6 +62,27 @@ class _Stop(Exception):
     """Raised from ``on_event`` when the version row is gone or no longer running."""
 
 
+#: User-facing next steps for provider failures that free-tier models hit most often (no secrets, no details).
+PROVIDER_HINTS = {
+    "truncated": "The model hit its output-token cap before finishing the project. Describe a smaller app (fewer "
+                 "pages/features) or use a model with a larger output limit.",
+    "too_large": "Free-tier token limit reached: try a smaller prompt or disable AI review "
+                 "(FORGE_APP_BUILDER_AI_REVIEW=false).",
+    "rate_limit": "Free-tier token/rate limit reached: wait a minute, try a smaller prompt or disable AI review "
+                  "(FORGE_APP_BUILDER_AI_REVIEW=false).",
+    "timeout": "The model did not answer in time. Free models can be slow; try again.",
+    "auth": "The configured API key was rejected. Check the provider's API key and restart the API.",
+    "paid_blocked": "The model could not be confirmed as free, so it was blocked. Rebuild with another provider/model.",
+    "not_found": "The model is not available from this provider. Rebuild with another provider/model.",
+    "permission": "This model needs paid access; paid usage is blocked. Rebuild with a free model.",
+    "unavailable": "The provider is temporarily unavailable. Try again later or rebuild with another provider.",
+    "server": "The provider returned a server error. Try again, or rebuild with another provider.",
+    "invalid_output": "The model's answer was not a valid project. Try again, describe a simpler app, or rebuild "
+                      "with another model.",
+    "refusal": "The model declined this request. Rephrase the description or rebuild with another model.",
+}
+
+
 def stage_progress(stage: str, kind: str) -> int:
     """0..99 while building: a stage that started counts half, a finished one fully. ``ready`` done → 100."""
     if stage not in STAGES:
@@ -97,6 +118,8 @@ class AppBuilderWorker:
     ai_review: bool = True
     max_improve_rounds: int = 1
     preview_provider: Any = None
+    #: ``ProviderPool`` (Phase 2) for per-version selections; None = only the server default provider.
+    pool: Any = None
     _threads: list[threading.Thread] = dataclasses.field(default_factory=list)
     _cond: threading.Condition = dataclasses.field(default_factory=threading.Condition)
     _signals: int = 0
@@ -251,6 +274,12 @@ class AppBuilderWorker:
                 if project is None:
                     return
                 name, prompt, project_id = project.name, row.prompt, row.project_id
+                selection = (row.usage or {}).get("selection") if isinstance(row.usage, dict) else None
+                provider, simulated = self._provider_for(selection)
+                if not simulated:  # show which provider a build used, even if it fails
+                    row.provider = str(getattr(provider, "name", "") or "")[:32] or None
+                    row.model = (str(getattr(provider, "model", "") or "")[:100]) or None
+                    s.commit()
                 base_version = row.base_version
                 source_version = row.source_version if row.source_version is not None else base_version
                 base = None
@@ -272,7 +301,7 @@ class AppBuilderWorker:
                 return source_version if head == base_version else head
 
             result = run_app_agent(
-                self.provider, prompt, name=name, simulated=self.simulated, base=base, base_version=source_version,
+                provider, prompt, name=name, simulated=simulated, base=base, base_version=source_version,
                 options=self.options(), on_event=lambda e: self._record(version_id, e),
                 should_cancel=lambda: self._cancel_requested(version_id), latest_version=latest_version)
             generation = result.generation
@@ -290,7 +319,8 @@ class AppBuilderWorker:
                 row.status, row.files = "succeeded", [f.to_dict() for f in generation.files]
                 row.changed_paths, row.deleted_paths = generation.changed, generation.deleted
                 row.summary, row.provider, row.model = generation.summary, generation.provider, generation.model[:100]
-                row.simulated, row.usage, row.error = generation.simulated, generation.usage, None
+                row.simulated, row.error = generation.simulated, None
+                row.usage = {**(generation.usage or {}), **({"selection": selection} if selection else {})}
                 row.requirements, row.plan = list(result.requirements), result.plan
                 row.inspection, row.review = list(result.inspection), list(result.review)
                 row.improved, row.model_calls = bool(result.improved), int(result.model_calls)
@@ -304,10 +334,22 @@ class AppBuilderWorker:
         except (_Failed, GenerationError) as exc:
             self._end(version_id, "failed", str(exc))
         except ProviderError as exc:
-            self._end(version_id, "failed", f"AI provider error ({exc.kind}): {exc}"[:500])
+            hint = PROVIDER_HINTS.get(exc.kind, "")
+            self._end(version_id, "failed", (f"AI provider error ({exc.kind}): {exc}" + (f" {hint}" if hint else ""))[:500])
         except Exception as exc:  # noqa: BLE001 - never leave a build running; never leak details
             log.exception("App Builder version %s crashed", version_id)
             self._end(version_id, "failed", f"Internal error ({type(exc).__name__})")
+
+    def _provider_for(self, selection: Any) -> tuple[LLMProvider, bool]:
+        """(provider, simulated) for a version: the selected pool provider, else the server default."""
+        if not isinstance(selection, dict) or not selection.get("provider"):
+            return self.provider, self.simulated
+        if self.pool is None:
+            raise _Failed("The selected AI provider is not available on this server. Rebuild with the default provider.")
+        try:
+            return self.pool.get(str(selection["provider"]), selection.get("model")), False
+        except ValueError as exc:  # ProviderUnavailable / paid model blocked: messages never contain keys
+            raise _Failed(f"The selected AI provider is not available: {str(exc)[:200]} Rebuild with another provider.") from None
 
     def _end(self, version_id: uuid.UUID, status: str, message: str) -> None:
         with self.maker() as s:

@@ -23,19 +23,19 @@ export function PlanView({ version, existing, onOpenFile }: { version: VersionDe
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4 motion-safe:animate-fb-fade-in">
       {version.simulated && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+        <p className="rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-warning">
           Demo mode: this plan was produced deterministically from your prompt and the demo template, not by AI.
         </p>
       )}
       {reqs.length > 0 && (
         <section aria-labelledby="plan-reqs">
           <h3 id="plan-reqs" className="mb-2 text-sm font-semibold">
-            Requirements <span className="font-normal text-zinc-400">({reqs.length})</span>
+            Requirements <span className="font-normal text-fg-subtle">({reqs.length})</span>
           </h3>
           <ul className="flex flex-col gap-1.5">
             {reqs.map((r) => (
-              <li key={r.id} className="flex items-start gap-2 rounded-lg border border-zinc-200/80 px-3 py-2 text-sm dark:border-zinc-800">
-                <span className="mt-0.5 font-mono text-[11px] text-zinc-400">{r.id}</span>
+              <li key={r.id} className="flex items-start gap-2 rounded-lg border border-line px-3 py-2 text-sm">
+                <span className="mt-0.5 font-mono text-[11px] text-fg-subtle">{r.id}</span>
                 <span className="flex-1">{r.text}</span>
                 <Pill tone={r.kind === 'assumption' ? 'amber' : r.kind === 'non_functional' ? 'neutral' : 'indigo'}>{REQ_KIND[r.kind] ?? r.kind}</Pill>
               </li>
@@ -50,27 +50,27 @@ export function PlanView({ version, existing, onOpenFile }: { version: VersionDe
               <h3 id="plan-summary" className="mb-1 text-sm font-semibold">
                 Approach
               </h3>
-              <p className="text-sm whitespace-pre-line text-zinc-700 dark:text-zinc-300">{plan.summary}</p>
+              <p className="text-sm whitespace-pre-line text-fg-muted">{plan.summary}</p>
             </section>
           )}
           {plan.files.length > 0 && (
             <section aria-labelledby="plan-files">
               <h3 id="plan-files" className="mb-2 text-sm font-semibold">
-                Planned files <span className="font-normal text-zinc-400">({plan.files.length})</span>
+                Planned files <span className="font-normal text-fg-subtle">({plan.files.length})</span>
               </h3>
-              <ul className="divide-y divide-zinc-100 rounded-lg border border-zinc-200/80 dark:divide-zinc-800 dark:border-zinc-800">
+              <ul className="divide-y divide-line rounded-lg border border-line">
                 {plan.files.map((f) => (
                   <li key={f.path} className="flex flex-col gap-0.5 px-3 py-2 text-sm sm:flex-row sm:items-baseline sm:gap-3">
                     {existing.has(f.path) ? (
-                      <button type="button" onClick={() => onOpenFile(f.path)} className={cx('shrink-0 text-left font-mono text-xs text-indigo-600 hover:underline dark:text-indigo-400', FOCUS_RING)}>
+                      <button type="button" onClick={() => onOpenFile(f.path)} className={cx('shrink-0 text-left font-mono text-xs text-accent hover:underline', FOCUS_RING)}>
                         {f.path}
                       </button>
                     ) : (
-                      <span className="shrink-0 font-mono text-xs text-zinc-500" title="Not in this version's files">
+                      <span className="shrink-0 font-mono text-xs text-fg-subtle" title="Not in this version's files">
                         {f.path}
                       </span>
                     )}
-                    <span className="text-zinc-600 dark:text-zinc-400">{f.purpose}</span>
+                    <span className="text-fg-muted">{f.purpose}</span>
                   </li>
                 ))}
               </ul>
@@ -81,7 +81,7 @@ export function PlanView({ version, existing, onOpenFile }: { version: VersionDe
               <h3 id="plan-decisions" className="mb-2 text-sm font-semibold">
                 Key decisions
               </h3>
-              <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-zinc-700 dark:text-zinc-300">
+              <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-fg-muted">
                 {plan.decisions.map((d, i) => (
                   <li key={i}>{d}</li>
                 ))}
@@ -95,9 +95,9 @@ export function PlanView({ version, existing, onOpenFile }: { version: VersionDe
 }
 
 const SEV_STYLE = {
-  error: { tone: 'red' as const, icon: Icon.XCircle, cls: 'text-red-600 dark:text-red-400', label: 'Error' },
-  warning: { tone: 'amber' as const, icon: Icon.Alert, cls: 'text-amber-600 dark:text-amber-400', label: 'Warning' },
-  info: { tone: 'neutral' as const, icon: Icon.Info, cls: 'text-zinc-500', label: 'Info' },
+  error: { tone: 'red' as const, icon: Icon.XCircle, cls: 'text-danger', label: 'Error' },
+  warning: { tone: 'amber' as const, icon: Icon.Alert, cls: 'text-warning', label: 'Warning' },
+  info: { tone: 'neutral' as const, icon: Icon.Info, cls: 'text-fg-subtle', label: 'Info' },
 };
 
 function FindingList({ findings, existing, onOpenFile }: { findings: Finding[]; existing: Set<string>; onOpenFile: (p: string) => void }) {
@@ -111,11 +111,11 @@ function FindingList({ findings, existing, onOpenFile }: { findings: Finding[]; 
           <>
             <Glyph className={cx('mt-0.5 h-4 w-4 shrink-0', s.cls)} />
             <span className="min-w-0 flex-1">
-              <span className="block text-sm text-zinc-800 dark:text-zinc-200">{f.message}</span>
-              {f.path && <span className={cx('mt-0.5 block font-mono text-[11px]', canOpen ? 'text-indigo-600 dark:text-indigo-400' : 'text-zinc-500')}>{f.path}</span>}
+              <span className="block text-sm text-fg">{f.message}</span>
+              {f.path && <span className={cx('mt-0.5 block font-mono text-[11px]', canOpen ? 'text-accent' : 'text-fg-subtle')}>{f.path}</span>}
             </span>
             <span className="sr-only">Severity: {s.label}.</span>
-            <span className="font-mono text-[10px] text-zinc-400">{f.id}</span>
+            <span className="font-mono text-[10px] text-fg-subtle">{f.id}</span>
           </>
         );
         return (
@@ -125,12 +125,12 @@ function FindingList({ findings, existing, onOpenFile }: { findings: Finding[]; 
                 type="button"
                 onClick={() => onOpenFile(f.path!)}
                 title={`Open ${f.path}`}
-                className={cx('flex w-full items-start gap-2 rounded-lg border border-zinc-200/80 px-3 py-2 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-zinc-800 dark:hover:border-indigo-800 dark:hover:bg-indigo-950/30', FOCUS_RING)}
+                className={cx('flex w-full items-start gap-2 rounded-lg border border-line px-3 py-2 text-left transition-colors hover:border-accent hover:bg-accent-soft', FOCUS_RING)}
               >
                 {body}
               </button>
             ) : (
-              <div className="flex items-start gap-2 rounded-lg border border-zinc-200/80 px-3 py-2 dark:border-zinc-800">{body}</div>
+              <div className="flex items-start gap-2 rounded-lg border border-line px-3 py-2">{body}</div>
             )}
           </li>
         );
@@ -177,7 +177,7 @@ export function ReviewView({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4 motion-safe:animate-fb-fade-in">
       {version.improved && (
-        <p className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+        <p className="flex items-center gap-2 rounded-lg border border-success/30 bg-success-soft px-3 py-2 text-xs text-success">
           <Icon.Sparkles className="h-3.5 w-3.5" /> The agent improved the files after review. Findings below are from the final files.
         </p>
       )}
@@ -188,9 +188,9 @@ export function ReviewView({
           </h3>
           <SeverityCounts findings={inspection} />
         </div>
-        <p className="mb-2 text-xs text-zinc-500">Deterministic checks of the source. Nothing was executed.</p>
+        <p className="mb-2 text-xs text-fg-subtle">Deterministic checks of the source. Nothing was executed.</p>
         {inspection.length === 0 ? (
-          <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
+          <p className="flex items-center gap-2 text-sm text-success">
             <Icon.Check className="h-4 w-4" /> No issues found by inspection.
           </p>
         ) : (
@@ -206,7 +206,7 @@ export function ReviewView({
           <SeverityCounts findings={review} />
         </div>
         {reviewed !== 'reviewed' ? (
-          <p className="text-sm text-amber-800 dark:text-amber-300">
+          <p className="text-sm text-warning">
             {version.simulated || reviewed === 'skipped'
               ? 'The code was not reviewed: AI review needs a configured provider (this version is demo output).'
               : aiReviewEnabled === false
@@ -214,7 +214,7 @@ export function ReviewView({
                 : 'The code was not reviewed: the AI review was unavailable for this build.'}
           </p>
         ) : review.length === 0 ? (
-          <p className="text-sm text-zinc-500">The AI review reported no findings.</p>
+          <p className="text-sm text-fg-subtle">The AI review reported no findings.</p>
         ) : (
           <FindingList findings={review} existing={existing} onOpenFile={onOpenFile} />
         )}

@@ -79,7 +79,7 @@ export function RunView({
           <StatusPill tone={status.tone}>{status.label}</StatusPill>
           <RunStatusAnnouncer status={r.status} />
           <SimulatedBadge simulated={r.provider_simulated} />
-          {polling && <span className="text-xs text-zinc-500">Live · refreshing</span>}
+          {polling && <span className="text-xs text-fg-muted">Live · refreshing</span>}
         </div>
         <p className="mt-3 max-w-3xl text-sm whitespace-pre-wrap wrap-anywhere">{r.task}</p>
         <KeyValue
@@ -107,12 +107,12 @@ export function RunView({
         {r.error && <ErrorState message={r.error} />}
         {actionError && <ErrorState message={actionError} />}
         {refreshError && (
-          <p role="status" className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <p role="status" className="rounded-control bg-warning-soft px-3 py-2 text-sm text-warning">
             Live update failed ({refreshError}). Showing the last loaded state; retrying.
           </p>
         )}
         {r.cancel_requested && !isTerminal(r.status) && (
-          <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <p className="rounded-control bg-warning-soft px-3 py-2 text-sm text-warning">
             Cancellation requested — the run stops after the current step.
           </p>
         )}
@@ -122,9 +122,9 @@ export function RunView({
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
           {/* Keyed by the awaiting step so a comment typed for one approval never carries over to the next. */}
           <ApprovalPanel key={r.steps.find((s) => s.status === 'awaiting_approval')?.id ?? 'none'} run={r} onDecided={afterAction} projectArchived={archived} />
-          <Card title="Execution timeline" actions={<span className="text-xs text-zinc-500">{stepProgressText(r.steps)}</span>} className="min-w-0">
+          <Card title="Execution timeline" actions={<span className="text-xs text-fg-muted">{stepProgressText(r.steps)}</span>} className="min-w-0">
             {!workflow && (
-              <p className="mb-3 text-xs text-zinc-500">
+              <p className="mb-3 text-xs text-fg-muted">
                 The <code className="wrap-anywhere">{r.workflow_key}</code> definition is no longer registered, so retry limits and on-error
                 settings are not shown.
               </p>
@@ -151,9 +151,9 @@ export function RunView({
                   </Button>
                 )}
                 {archived ? (
-                  <p className="text-xs text-zinc-500">This project is archived: runs cannot be started, retried or resumed.</p>
+                  <p className="text-xs text-fg-muted">This project is archived: runs cannot be started, retried or resumed.</p>
                 ) : (
-                  <p className="text-xs text-zinc-500">“Run again” starts a new run with the same workflow and task.</p>
+                  <p className="text-xs text-fg-muted">“Run again” starts a new run with the same workflow and task.</p>
                 )}
               </div>
             </Card>
@@ -171,8 +171,8 @@ export function RunView({
                   { label: 'Engine', value: <code className="wrap-anywhere">{r.decision.source}</code> },
                 ]}
               />
-              <p className="mt-3 text-xs text-zinc-500">{r.decision.rationale}</p>
-              <p className="mt-2 text-xs text-zinc-500">Advisory only — it never skips approval or security checks.</p>
+              <p className="mt-3 text-xs text-fg-muted">{r.decision.rationale}</p>
+              <p className="mt-2 text-xs text-fg-muted">Advisory only — it never skips approval or security checks.</p>
             </Card>
           )}
           <ApprovalHistory run={r} />

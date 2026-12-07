@@ -109,6 +109,32 @@ describe('jobs, lists and history', () => {
     expect(html(<JobStatus job={job} />)).not.toContain('Retry job');
   });
 
+  it('shows per-step AI reasoning: provider/model, tokens, time, escaped output, and failures', () => {
+    const base = { id: 'j', kind: 'patch', workflow_key: 'engineering_patch', status: 'completed', stage: null, progress: 100, attempts: 1,
+      error: null, plan_version: 1, patch_version: 1, created_at: '', started_at: null, finished_at: null };
+    const job = { ...base, steps: {
+      security_audit: { title: 'Auditing security', status: 'succeeded', summary: 'Low risk', reasoning: {
+        status: 'succeeded', trace_id: '0513d65a', provider: 'groq', model: 'openai/gpt-oss-120b', simulated: false, duration_ms: 2200,
+        usage: { input_tokens: 2664, output_tokens: 874 }, output: '{"risk_summary":"<img src=x onerror=alert(1)>","findings":["f1"]}' } },
+      plan: { title: 'Planning', status: 'succeeded', summary: 'ok', reasoning: {
+        status: 'failed', provider: 'groq', model: 'openai/gpt-oss-120b', error_kind: 'rate_limit', error: 'Groq rate limit' } },
+      context: { title: 'Context', status: 'succeeded', summary: 'ok', reasoning: { status: 'succeeded', provider: 'mock', model: 'mock', simulated: true } },
+      understand: { title: 'Understanding the task', status: 'succeeded', summary: '2 requirement(s)' },
+    } };
+    const out = html(<JobStatus job={job} />);
+    expect(out).toContain('AI reasoning');
+    expect(out).toContain('groq/openai/gpt-oss-120b');
+    expect(out).toContain('3538 tokens');
+    expect(out).toContain('2.2s');
+    expect(out).toContain('risk_summary');
+    expect(out).not.toContain('<img src=x');
+    expect(out).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(out).toContain('AI unavailable');
+    expect(out).toContain('rate_limit: Groq rate limit');
+    expect(out).toContain('AI (simulated)');
+    expect(out.match(/<details/g)?.length).toBe(3);
+  });
+
   it('lists tasks and history with invalidated decisions', () => {
     expect(html(<TaskList tasks={[]} />)).toContain('No engineering tasks yet');
     const history: History = {

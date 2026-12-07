@@ -11,10 +11,10 @@ import { FEED_FILTERS, type FeedFilter, stepMarkers, workflowStats, workflowSumm
 
 const MARKER_ICON: Record<StepMarker['key'], IconName> = { gate: 'Pause', retry: 'Refresh', continue: 'ArrowRight', fail: 'XCircle' };
 const MARKER_CLASS: Record<StepMarker['key'], string> = {
-  gate: 'text-amber-800 bg-amber-50 ring-amber-200 dark:text-amber-300 dark:bg-amber-950 dark:ring-amber-900',
-  retry: 'text-zinc-700 bg-zinc-100 ring-zinc-200 dark:text-zinc-300 dark:bg-zinc-800 dark:ring-zinc-700',
-  continue: 'text-zinc-700 bg-zinc-100 ring-zinc-200 dark:text-zinc-300 dark:bg-zinc-800 dark:ring-zinc-700',
-  fail: 'text-zinc-500 bg-white ring-zinc-200 dark:text-zinc-400 dark:bg-zinc-900 dark:ring-zinc-800',
+  gate: 'text-warning bg-warning-soft ring-warning/30',
+  retry: 'text-fg bg-surface-muted ring-line',
+  continue: 'text-fg bg-surface-muted ring-line',
+  fail: 'text-fg-muted bg-surface ring-line',
 };
 
 function IconFor({ name, className = 'h-3.5 w-3.5' }: { name: IconName; className?: string }) {
@@ -41,32 +41,32 @@ export function MarkerChip({ marker }: { marker: StepMarker }) {
 export function WorkflowCard({ workflow }: { workflow: Workflow }) {
   const stats = workflowStats(workflow);
   return (
-    <li className="flex min-w-0 flex-col rounded-lg border border-zinc-200 bg-white p-4 shadow-sm motion-safe:transition-colors motion-safe:duration-150 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700">
+    <li className="flex min-w-0 flex-col rounded-card border border-line bg-surface p-4 shadow-card motion-safe:transition-colors motion-safe:duration-150 hover:border-line-strong">
       <div className="flex min-w-0 items-start gap-2">
-        <IconFor name="Workflow" className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
+        <IconFor name="Workflow" className="mt-0.5 h-4 w-4 shrink-0 text-fg-subtle" />
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold break-words">
             <Link
               href={`/workflows/${encodeURIComponent(workflow.key)}`}
-              className="rounded hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="rounded hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {workflow.name}
             </Link>
           </h3>
           <Identifier value={workflow.key} />
         </div>
-        <span className="shrink-0 text-xs text-zinc-500">v{workflow.version}</span>
+        <span className="shrink-0 text-xs text-fg-muted">v{workflow.version}</span>
       </div>
-      <p className="mt-2 text-sm break-words text-zinc-600 dark:text-zinc-400">{workflow.description}</p>
+      <p className="mt-2 text-sm break-words text-fg-muted">{workflow.description}</p>
       <ol aria-label={`${workflow.name} steps, in order`} className="mt-3 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 text-xs">
         {workflow.steps.map((s, i) => (
           <li key={s.key} className="flex min-w-0 max-w-full items-center gap-1">
-            {i > 0 && <IconFor name="ChevronRight" className="h-3 w-3 shrink-0 text-zinc-400" />}
-            <span className="min-w-0 truncate text-zinc-700 dark:text-zinc-300" title={s.title}>
+            {i > 0 && <IconFor name="ChevronRight" className="h-3 w-3 shrink-0 text-fg-subtle" />}
+            <span className="min-w-0 truncate text-fg" title={s.title}>
               {s.title}
             </span>
             {s.requires_approval && (
-              <span title="Approval gate" className="shrink-0 text-amber-600 dark:text-amber-400">
+              <span title="Approval gate" className="shrink-0 text-warning">
                 <IconFor name="Pause" className="h-3 w-3" />
                 <span className="sr-only"> (approval gate)</span>
               </span>
@@ -74,7 +74,7 @@ export function WorkflowCard({ workflow }: { workflow: Workflow }) {
           </li>
         ))}
       </ol>
-      <p className="mt-auto pt-3 text-xs text-zinc-500">
+      <p className="mt-auto pt-3 text-xs text-fg-muted">
         {workflowSummary(workflow)}
         {stats.retrying > 0 && ` · ${stats.retrying} with retries`}
         {stats.continueOnError > 0 && ` · ${stats.continueOnError} continue on error`}
@@ -97,7 +97,7 @@ export function WorkflowGridSkeleton() {
   return (
     <div role="status" aria-label="Loading workflows" className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-3">
       {[0, 1, 2].map((i) => (
-        <div key={i} className="flex flex-col gap-2 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <div key={i} className="flex flex-col gap-2 rounded-card border border-line p-4">
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-3 w-1/3" />
           <Skeleton className="h-3 w-full" />
@@ -128,14 +128,14 @@ function PipelineStep({ step, index, last, agentName }: { step: WorkflowStep; in
   const markers = stepMarkers(step);
   return (
     <li className="relative flex min-w-0 gap-3 pb-4 last:pb-0">
-      {!last && <span aria-hidden className="absolute top-7 bottom-0 left-3 w-px bg-zinc-200 dark:bg-zinc-800" />}
+      {!last && <span aria-hidden className="absolute top-7 bottom-0 left-3 w-px bg-surface-sunken" />}
       <span
         aria-hidden
-        className="relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-zinc-300 bg-white text-xs font-semibold text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+        className="relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface text-xs font-semibold text-fg-muted"
       >
         {index + 1}
       </span>
-      <div className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="min-w-0 flex-1 rounded-card border border-line bg-surface p-3">
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1">
           <div className="min-w-0">
             <h3 className="text-sm font-semibold break-words">
@@ -145,12 +145,12 @@ function PipelineStep({ step, index, last, agentName }: { step: WorkflowStep; in
             <Identifier value={step.key} />
           </div>
         </div>
-        <p className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-zinc-600 dark:text-zinc-400">
-          <IconFor name="Agent" className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+        <p className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted">
+          <IconFor name="Agent" className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
           <span>Agent</span>
           <Link
             href={`/agents/${encodeURIComponent(step.agent_key)}`}
-            className="min-w-0 max-w-full truncate font-medium text-zinc-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-zinc-200"
+            className="min-w-0 max-w-full truncate font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             title={step.agent_key}
           >
             {agentName ?? step.agent_key}
@@ -182,10 +182,10 @@ export function FeedFilterBar({ value, onChange }: { value: FeedFilter; onChange
             type="button"
             aria-pressed={active}
             onClick={() => onChange(f.key)}
-            className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset motion-safe:transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
               active
-                ? 'bg-indigo-600 text-white ring-indigo-600 dark:bg-indigo-500 dark:ring-indigo-500'
-                : 'bg-white text-zinc-700 ring-zinc-200 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-700 dark:hover:bg-zinc-800'
+                ? 'bg-accent text-white ring-focus'
+                : 'bg-surface text-fg ring-line hover:bg-surface-muted'
             }`}
           >
             {f.label}
@@ -204,31 +204,31 @@ export function FeedRow({ run, workflowName, agentNames }: { run: RunFeedItem; w
     <li>
       <Link
         href={`/runs/${encodeURIComponent(run.id)}`}
-        className="flex min-w-0 items-start gap-3 px-3 py-3 motion-safe:transition-colors motion-safe:duration-150 hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 dark:hover:bg-zinc-800/50"
+        className="flex min-w-0 items-start gap-3 px-3 py-3 motion-safe:transition-colors motion-safe:duration-150 hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
       >
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium" title={run.task}>
             {run.task}
           </p>
-          <p className="mt-0.5 truncate text-xs text-zinc-500" title={`${workflowName ?? run.workflow_key} · ${run.workspace_name} / ${run.project_name}`}>
+          <p className="mt-0.5 truncate text-xs text-fg-muted" title={`${workflowName ?? run.workflow_key} · ${run.workspace_name} / ${run.project_name}`}>
             {workflowName ?? run.workflow_key} · {run.workspace_name} / {run.project_name}
           </p>
           {step && (
-            <p className="mt-1 flex min-w-0 items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400">
-              <IconFor name="Agent" className="h-3 w-3 shrink-0 text-zinc-400" />
+            <p className="mt-1 flex min-w-0 items-center gap-1 text-xs text-fg-muted">
+              <IconFor name="Agent" className="h-3 w-3 shrink-0 text-fg-subtle" />
               <span className="min-w-0 truncate" title={`${step.title} — ${step.agent_key}`}>
                 {step.title} · {agentNames[step.agent_key] ?? step.agent_key}
               </span>
-              <span className="shrink-0 text-zinc-400">({stepStatusMeta(step.status).label.toLowerCase()})</span>
+              <span className="shrink-0 text-fg-subtle">({stepStatusMeta(step.status).label.toLowerCase()})</span>
             </p>
           )}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
           <StatusPill tone={status.tone}>{status.label}</StatusPill>
-          <span className="text-xs whitespace-nowrap text-zinc-500">
+          <span className="text-xs whitespace-nowrap text-fg-muted">
             <time dateTime={run.created_at}>{formatDate(run.created_at)}</time>
           </span>
-          {run.finished_at && <span className="text-xs text-zinc-400">{formatDuration(run.started_at, run.finished_at)}</span>}
+          {run.finished_at && <span className="text-xs text-fg-subtle">{formatDuration(run.started_at, run.finished_at)}</span>}
         </div>
       </Link>
     </li>
@@ -259,7 +259,7 @@ export function RunFeed({
       {runs.length === 0 ? (
         empty
       ) : (
-        <ul className="divide-y divide-zinc-200 overflow-hidden rounded-lg border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+        <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
           {runs.map((r) => (
             <FeedRow key={r.id} run={r} workflowName={workflowNames[r.workflow_key]} agentNames={agentNames} />
           ))}
@@ -279,7 +279,7 @@ export function RunFeed({
 
 export function RunFeedSkeleton() {
   return (
-    <div role="status" aria-label="Loading runs" className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+    <div role="status" aria-label="Loading runs" className="divide-y divide-line rounded-card border border-line">
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="flex items-center gap-3 px-3 py-3">
           <div className="flex flex-1 flex-col gap-1.5">

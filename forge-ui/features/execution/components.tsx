@@ -33,11 +33,11 @@ export function SandboxStatus({ caps }: { caps: Capabilities }) {
     <div className="flex flex-col gap-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={caps.can_execute ? 'green' : 'amber'}>{caps.can_execute ? 'Sandbox available' : 'Execution BLOCKED'}</Badge>
-        <span className="text-xs text-zinc-500">provider: {caps.provider}</span>
+        <span className="text-xs text-fg-subtle">provider: {caps.provider}</span>
       </div>
       <p className="break-words">{caps.reason}</p>
       {caps.static_validation_only && (
-        <p role="note" className="rounded-md bg-amber-50 px-3 py-2 text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <p role="note" className="rounded-md bg-warning-soft px-3 py-2 text-warning">
           Only static validation is supported. No repository code, tests, builds or package installs run anywhere.
         </p>
       )}
@@ -56,14 +56,14 @@ export function SandboxStatus({ caps }: { caps: Capabilities }) {
 export function PolicySummary({ policy }: { policy: Policy }) {
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-      <dt className="text-zinc-500">Commands</dt><dd>{policy.commands.join(', ')}</dd>
-      <dt className="text-zinc-500">Limits</dt>
+      <dt className="text-fg-subtle">Commands</dt><dd>{policy.commands.join(', ')}</dd>
+      <dt className="text-fg-subtle">Limits</dt>
       <dd>{policy.limits.timeout_s}s · {policy.limits.memory_mb} MB · {policy.limits.cpus} CPU · {policy.limits.pids} processes · {policy.disk_mb} MB disk</dd>
-      <dt className="text-zinc-500">Network</dt><dd>{policy.network === 'none' ? 'disabled' : policy.network}</dd>
-      <dt className="text-zinc-500">Dependencies</dt><dd>{policy.dependencies.install ? 'install allowed' : 'never installed'}</dd>
-      <dt className="text-zinc-500">Environment</dt><dd>{policy.env.length ? policy.env.join(', ') : 'none'} (fixed values; no host variables)</dd>
-      <dt className="text-zinc-500">Logs</dt><dd>at most {Math.round(policy.max_log_bytes / 1024)} KiB per job, secrets redacted</dd>
-      <dt className="text-zinc-500">Version</dt><dd>{policy.version === 0 ? 'project default' : `v${policy.version}`}</dd>
+      <dt className="text-fg-subtle">Network</dt><dd>{policy.network === 'none' ? 'disabled' : policy.network}</dd>
+      <dt className="text-fg-subtle">Dependencies</dt><dd>{policy.dependencies.install ? 'install allowed' : 'never installed'}</dd>
+      <dt className="text-fg-subtle">Environment</dt><dd>{policy.env.length ? policy.env.join(', ') : 'none'} (fixed values; no host variables)</dd>
+      <dt className="text-fg-subtle">Logs</dt><dd>at most {Math.round(policy.max_log_bytes / 1024)} KiB per job, secrets redacted</dd>
+      <dt className="text-fg-subtle">Version</dt><dd>{policy.version === 0 ? 'project default' : `v${policy.version}`}</dd>
     </dl>
   );
 }
@@ -75,16 +75,16 @@ export function WorkingCopyView({ copy }: { copy: WorkingCopy | null }) {
       <p>
         Working copy v{copy.version} of commit <code>{shortSha(copy.commit_sha)}</code> · created {formatDate(copy.created_at)}
       </p>
-      <p className="text-xs text-zinc-500">Managed by ForgeOS: changed files are stored as an overlay on the immutable snapshot. Nothing is written to your repository.</p>
+      <p className="text-xs text-fg-subtle">Managed by ForgeOS: changed files are stored as an overlay on the immutable snapshot. Nothing is written to your repository.</p>
       {copy.files.length === 0 ? (
-        <p className="text-zinc-500">Identical to the snapshot.</p>
+        <p className="text-fg-subtle">Identical to the snapshot.</p>
       ) : (
         <ul className="flex flex-col gap-1">
           {copy.files.map((f) => (
             <li key={f.path} className="flex flex-wrap items-center gap-2">
               <Badge tone={f.deleted ? 'red' : 'indigo'}>{f.deleted ? 'deleted' : 'changed'}</Badge>
               <code className="break-all">{f.path}</code>
-              {f.sha256 && <span className="font-mono text-xs text-zinc-500">{f.sha256.slice(0, 12)}</span>}
+              {f.sha256 && <span className="font-mono text-xs text-fg-subtle">{f.sha256.slice(0, 12)}</span>}
             </li>
           ))}
         </ul>
@@ -94,25 +94,25 @@ export function WorkingCopyView({ copy }: { copy: WorkingCopy | null }) {
 }
 
 export function ApplicationList({ applications, onRollback }: { applications: Application[]; onRollback?: (a: Application) => void }) {
-  if (!applications.length) return <p className="text-sm text-zinc-500">No patch has been applied.</p>;
+  if (!applications.length) return <p className="text-sm text-fg-subtle">No patch has been applied.</p>;
   return (
     <ul className="flex flex-col gap-2">
       {applications.map((a) => (
-        <li key={a.id} className="rounded-md border border-zinc-200 p-3 text-sm dark:border-zinc-800">
+        <li key={a.id} className="rounded-md border border-line p-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={executionTone(a.status)}>{executionLabel(a.status)}</Badge>
             <span>patch v{a.patch_version} (plan v{a.plan_version})</span>
-            <span className="font-mono text-xs text-zinc-500" title={a.patch_digest}>{shortDigest(a.patch_digest)}</span>
-            <span className="text-xs text-zinc-500">{formatDate(a.created_at)}</span>
+            <span className="font-mono text-xs text-fg-subtle" title={a.patch_digest}>{shortDigest(a.patch_digest)}</span>
+            <span className="text-xs text-fg-subtle">{formatDate(a.created_at)}</span>
             {a.status === 'applied' && onRollback && <Button variant="secondary" onClick={() => onRollback(a)}>Roll back</Button>}
           </div>
-          {a.error && <p className="mt-1 break-words text-red-700 dark:text-red-300">{a.error}</p>}
+          {a.error && <p className="mt-1 break-words text-danger">{a.error}</p>}
           {a.problems.length > 0 && (
-            <ul className="mt-1 list-disc pl-5 text-xs text-red-700 dark:text-red-300">
+            <ul className="mt-1 list-disc pl-5 text-xs text-danger">
               {a.problems.slice(0, 10).map((p, i) => <li key={i} className="break-all">{p.path}: {p.problem}</li>)}
             </ul>
           )}
-          {a.checks.length > 0 && <p className="mt-1 text-xs text-zinc-500">Verified: {a.checks.map((c) => c.check.replace(/_/g, ' ')).join(', ')}</p>}
+          {a.checks.length > 0 && <p className="mt-1 text-xs text-fg-subtle">Verified: {a.checks.map((c) => c.check.replace(/_/g, ' ')).join(', ')}</p>}
         </li>
       ))}
     </ul>
@@ -126,21 +126,21 @@ export function JobList({ jobs, selected, onSelect, onCancel, onRetry }: {
   onCancel?: (j: ExecutionJob) => void;
   onRetry?: (j: ExecutionJob) => void;
 }) {
-  if (!jobs.length) return <p className="text-sm text-zinc-500">No execution jobs yet.</p>;
+  if (!jobs.length) return <p className="text-sm text-fg-subtle">No execution jobs yet.</p>;
   return (
     <ul className="flex flex-col gap-2">
       {jobs.map((j) => (
-        <li key={j.id} className={`rounded-md border p-3 text-sm ${j.id === selected ? 'border-indigo-400' : 'border-zinc-200 dark:border-zinc-800'}`}>
+        <li key={j.id} className={`rounded-md border p-3 text-sm ${j.id === selected ? 'border-accent' : 'border-line'}`}>
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={executionTone(j.status)}>{executionLabel(j.status)}</Badge>
             <span className="font-medium">{j.kind === 'test' ? `test: ${j.command_key}` : j.kind}</span>
             <Badge tone={j.executed_code ? 'indigo' : 'neutral'}>{j.executed_code ? 'code executed in sandbox' : 'no code executed'}</Badge>
             {j.cancel_requested && isExecutionActive(j.status) && <Badge tone="amber">cancelling</Badge>}
-            <span className="text-xs text-zinc-500">{formatDate(j.created_at)} · attempt {j.attempts}</span>
+            <span className="text-xs text-fg-subtle">{formatDate(j.created_at)} · attempt {j.attempts}</span>
           </div>
           {j.summary && <p className="mt-1 break-words">{j.summary}</p>}
-          {j.error && j.error !== j.summary && <p className="mt-1 break-words text-red-700 dark:text-red-300">{j.error}</p>}
-          <p className="mt-1 text-xs text-zinc-500">
+          {j.error && j.error !== j.summary && <p className="mt-1 break-words text-danger">{j.error}</p>}
+          <p className="mt-1 text-xs text-fg-subtle">
             Resources: {formatUsage(j.resource_usage)}{j.exit_code != null && ` · exit code ${j.exit_code}`} · timeout {j.timeout_s}s
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
@@ -157,11 +157,11 @@ export function JobList({ jobs, selected, onSelect, onCancel, onRetry }: {
 }
 
 export function LogView({ lines }: { lines: LogLine[] }) {
-  if (!lines.length) return <p className="text-sm text-zinc-500">No log lines.</p>;
+  if (!lines.length) return <p className="text-sm text-fg-subtle">No log lines.</p>;
   return (
-    <pre tabIndex={0} aria-label="Execution log" className="max-h-80 overflow-auto rounded-md bg-zinc-950 p-3 text-xs text-zinc-100">
+    <pre tabIndex={0} aria-label="Execution log" className="max-h-80 overflow-auto rounded-md bg-canvas p-3 text-xs text-fg-muted">
       {lines.map((l) => (
-        <div key={l.seq} className={l.stream === 'stderr' ? 'text-red-300' : l.stream === 'system' ? 'text-indigo-300' : ''}>
+        <div key={l.seq} className={l.stream === 'stderr' ? 'text-danger' : l.stream === 'system' ? 'text-accent-soft-fg' : ''}>
           {l.message}
         </div>
       ))}
@@ -210,16 +210,16 @@ export function ExecutionPanel({ task, patchDigest, onChanged }: { task: Task; p
 
       <section>
         <h3 className="mb-2 text-sm font-semibold">Apply the approved patch</h3>
-        <p className="mb-2 text-xs text-zinc-500">
+        <p className="mb-2 text-xs text-fg-subtle">
           Approval and application are separate. Applying writes the exact approved patch into a ForgeOS working copy after re-verifying the
           approval, fingerprint, base commit and freshness. It never changes your repository or GitHub.
         </p>
         {editor && !confirming && (
           <Button disabled={!gate.allowed || !patchDigest} onClick={() => setConfirming(true)}>Apply to working copy…</Button>
         )}
-        {!gate.allowed && <ul className="mt-2 list-disc pl-5 text-xs text-zinc-500">{gate.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+        {!gate.allowed && <ul className="mt-2 list-disc pl-5 text-xs text-fg-subtle">{gate.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
         {confirming && patchDigest && (
-          <div role="dialog" aria-label="Confirm application" className="mt-2 flex flex-col gap-2 rounded-md border border-amber-300 p-3 text-sm dark:border-amber-700">
+          <div role="dialog" aria-label="Confirm application" className="mt-2 flex flex-col gap-2 rounded-md border border-warning/30 p-3 text-sm">
             <p>
               Apply patch v{task.current_patch_version} with fingerprint <code title={patchDigest}>{shortDigest(patchDigest)}</code> to the working copy?
             </p>
@@ -232,7 +232,7 @@ export function ExecutionPanel({ task, patchDigest, onChanged }: { task: Task; p
             </div>
           </div>
         )}
-        {error && <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
       </section>
 
       <section>
@@ -270,7 +270,7 @@ export function ExecutionPanel({ task, patchDigest, onChanged }: { task: Task; p
             ))}
           </div>
         )}
-        {!canExecute && <p className="mt-2 text-xs text-zinc-500">Tests can't run: execution is BLOCKED. The validation tab shows the static checks and the test plan (not executed).</p>}
+        {!canExecute && <p className="mt-2 text-xs text-fg-subtle">Tests can't run: execution is BLOCKED. The validation tab shows the static checks and the test plan (not executed).</p>}
       </section>
 
       <section>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from forge_control.agents.reasoning import ai_mode
 from forge_control.decisions import DecisionSelection
 from forge_control.providers import ProviderSelection
 from forge_control.registry.bootstrap import Registries
@@ -20,7 +21,7 @@ def list_agents(registries: Registries) -> list[AgentOut]:
     return [
         AgentOut(
             key=s.key, name=s.name, description=s.description, capabilities=sorted(s.capabilities),
-            required_tools=sorted(s.required_tools), version=s.version,
+            required_tools=sorted(s.required_tools), version=s.version, ai_mode=ai_mode(registries.agents.get(s.key)),
         )
         for s in registries.agents.specs()
     ]

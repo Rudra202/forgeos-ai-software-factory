@@ -13,6 +13,7 @@ import type {
   TaskSummary,
   ValidationResult,
 } from '@/lib/engineering';
+import { selectionBody, type ProviderSelection } from '@/lib/aiProviders';
 
 const enc = encodeURIComponent;
 const t = (id: string) => `/engineering-tasks/${enc(id)}`;
@@ -25,12 +26,12 @@ export const engineeringApi = {
   get: (id: string, signal?: AbortSignal) => apiRequest<Task>(t(id), { signal }),
   update: (id: string, body: { title?: string; description?: string; expected_version: number }) =>
     apiRequest<Task>(t(id), { method: 'PATCH', body }),
-  requestPlan: (id: string, body: { expected_version: number; client_request_id: string }) =>
-    apiRequest<Job>(`${t(id)}/plans`, { method: 'POST', body }),
+  requestPlan: (id: string, body: { expected_version: number; client_request_id: string }, selection: ProviderSelection | null = null) =>
+    apiRequest<Job>(`${t(id)}/plans`, { method: 'POST', body: { ...body, ...selectionBody(selection) } }),
   plans: (id: string, signal?: AbortSignal) => apiRequest<PlanSummary[]>(`${t(id)}/plans`, { signal }),
   plan: (id: string, version: number, signal?: AbortSignal) => apiRequest<Plan>(`${t(id)}/plans/${version}`, { signal }),
-  requestPatch: (id: string, body: { plan_version: number; client_request_id: string }) =>
-    apiRequest<Job>(`${t(id)}/patches`, { method: 'POST', body }),
+  requestPatch: (id: string, body: { plan_version: number; client_request_id: string }, selection: ProviderSelection | null = null) =>
+    apiRequest<Job>(`${t(id)}/patches`, { method: 'POST', body: { ...body, ...selectionBody(selection) } }),
   patches: (id: string, signal?: AbortSignal) => apiRequest<PatchSummary[]>(`${t(id)}/patches`, { signal }),
   patch: (id: string, version: number, signal?: AbortSignal) => apiRequest<Patch>(`${t(id)}/patches/${version}`, { signal }),
   diff: (id: string, version: number, path: string, signal?: AbortSignal) =>
@@ -42,7 +43,8 @@ export const engineeringApi = {
       query: { limit: '100', ...(after != null ? { after: String(after) } : {}) },
       signal,
     }),
-  rerunReview: (id: string, version: number) => apiRequest<Job>(`${t(id)}/patches/${version}/review`, { method: 'POST' }),
+  rerunReview: (id: string, version: number, selection: ProviderSelection | null = null) =>
+    apiRequest<Job>(`${t(id)}/patches/${version}/review`, { method: 'POST', ...(selection ? { body: selectionBody(selection) } : {}) }),
   validation: (id: string, version: number, signal?: AbortSignal) =>
     apiRequest<ValidationResult[]>(`${t(id)}/patches/${version}/validation`, { signal }),
   approve: (id: string, body: { plan_version: number; patch_version: number; comment: string }) =>
@@ -50,6 +52,8 @@ export const engineeringApi = {
   reject: (id: string, body: { plan_version: number; patch_version: number; comment: string }) =>
     apiRequest<ApprovalRecord>(`${t(id)}/reject`, { method: 'POST', body }),
   cancel: (id: string) => apiRequest<Task>(`${t(id)}/cancel`, { method: 'POST' }),
-  retryJob: (id: string, jobId: string) => apiRequest<Job>(`${t(id)}/jobs/${enc(jobId)}/retry`, { method: 'POST' }),
+  /** Retry a failed job; for a paused job (resumable checkpoint) this resumes it, optionally with another provider. */
+  retryJob: (id: string, jobId: string, selection: ProviderSelection | null = null) =>
+    apiRequest<Job>(`${t(id)}/jobs/${enc(jobId)}/retry`, { method: 'POST', ...(selection ? { body: selectionBody(selection) } : {}) }),
   history: (id: string, signal?: AbortSignal) => apiRequest<History>(`${t(id)}/history`, { signal }),
 };

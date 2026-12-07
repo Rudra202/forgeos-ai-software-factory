@@ -181,7 +181,7 @@ describe('dashboard sections', () => {
     expect(out).toContain('Finished (7 days)');
     expect(out).toContain('title="Billing"');
     expect(out).toContain('class="min-w-0 truncate" title="Plan the change"');
-    expect(out).toContain('<span class="block truncate text-xs text-zinc-500" title="Billing">Billing</span>');
+    expect(out).toContain('<span class="block truncate text-xs text-fg-subtle" title="Billing">Billing</span>');
     expect(out).toContain('· 5 min ago');
     expect(out).not.toMatch(/·\s*·/);
     expect(out).not.toMatch(/\bIdle\b/);
@@ -249,5 +249,26 @@ describe('dashboard page', () => {
     expect(out).toContain('Run feed unavailable');
     expect(out).toContain('Agent activity unavailable');
     expect(out).toContain('Cannot reach the ForgeOS API');
+  });
+});
+
+describe('metric strip (Phase 3)', () => {
+  it('shows real counts, "—" while loading, and "N+" for a capped page', async () => {
+    const { MetricStrip } = await import('../features/dashboard/components');
+    const out = html(
+      <MetricStrip
+        metrics={[
+          { label: 'Active runs', value: 3, href: '#active-runs' },
+          { label: 'Recent failures', value: 5, cap: 5 },
+          { label: 'Workspaces', value: null },
+        ]}
+      />,
+    );
+    expect(out).toContain('Active runs');
+    expect(out).toMatch(/>3<\/dd>/);
+    expect(out).toContain('5+');
+    expect(out).toMatch(/>—<\/dd>/);
+    expect(out).not.toMatch(/>0<\/dd>/);
+    expect(out).toContain('href="#active-runs"');
   });
 });

@@ -60,9 +60,9 @@ export default function AnalysisPage() {
           <AnalysisStatusBadge analysis={a} />
           {a.ai_used && <Badge tone="amber">Includes AI overview</Badge>}
         </div>
-        <p className="mt-2 text-xs text-zinc-500">
+        <p className="mt-2 text-xs text-fg-subtle">
           Commit{' '}
-          <Link href={`/snapshots/${a.identity.snapshot_id}`} className="font-mono text-indigo-600 hover:underline">
+          <Link href={`/snapshots/${a.identity.snapshot_id}`} className="font-mono text-accent hover:underline">
             {a.identity.commit_sha}
           </Link>{' '}
           on {a.identity.branch} · analysis v{a.identity.analysis_version} · attempt {a.attempts} · requested {formatDate(a.created_at)}
@@ -80,7 +80,7 @@ export default function AnalysisPage() {
               </Button>
             </div>
           )}
-          {retryError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{retryError}</p>}
+          {retryError && <p role="alert" className="text-sm text-danger">{retryError}</p>}
         </div>
       )}
       {(a.status === 'queued' || a.status === 'running') && (
@@ -110,17 +110,17 @@ export default function AnalysisPage() {
           )}
           <Card title="Agents">
             <AgentOutcomes analysis={a} />
-            {!a.stats.agents && <p className="text-sm text-zinc-500">Agent results appear when the analysis completes.</p>}
+            {!a.stats.agents && <p className="text-sm text-fg-subtle">Agent results appear when the analysis completes.</p>}
           </Card>
           <Card title="How to read findings">
-            <ul className="flex flex-col gap-1 text-sm text-zinc-600 dark:text-zinc-400">
+            <ul className="flex flex-col gap-1 text-sm text-fg-muted">
               {Object.values(KIND_INFO).map((k) => (
                 <li key={k.label}>
                   <Badge tone={k.tone}>{k.label}</Badge> {k.help}
                 </li>
               ))}
             </ul>
-            <p className="mt-3 text-xs text-zinc-500">
+            <p className="mt-3 text-xs text-fg-subtle">
               Evidence links open the exact lines in this snapshot. Static analysis only: no code, tests or package managers were run,
               so nothing here measures test coverage or known vulnerabilities.
             </p>

@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-import { Badge, Card, ErrorState, Identifier, LoadingState } from '@/components/ui';
+import { Badge, Card, ErrorState, Identifier, LoadingState, StatusPill } from '@/components/ui';
+import { aiModeOf } from '@/lib/agents';
 import { useApiData } from '@/hooks/useApiData';
 import type { Agent, Platform, Workflow } from '@/lib/api';
 
@@ -90,7 +91,7 @@ export function Chip({ children, tone = 'neutral' }: { children: ReactNode; tone
  */
 export function AgentCard({ agent, href }: { agent: Agent; href?: string }) {
   return (
-    <article className="flex h-full min-w-0 flex-col gap-2 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+    <article className="flex h-full min-w-0 flex-col gap-2 rounded-card border border-line bg-surface p-4 shadow-card">
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold break-words">
@@ -107,9 +108,14 @@ export function AgentCard({ agent, href }: { agent: Agent; href?: string }) {
           </h3>
           <Identifier value={agent.key} className="mt-0.5" />
         </div>
-        <span className="shrink-0 text-xs text-zinc-500">v{agent.version}</span>
+        <span className="shrink-0 text-xs text-fg-subtle">v{agent.version}</span>
       </div>
-      <p className="text-sm break-words text-zinc-600 dark:text-zinc-400">{agent.description}</p>
+      <p className="text-sm break-words text-fg-muted">{agent.description}</p>
+      {aiModeOf(agent) && (
+        <div className="flex min-w-0" title={aiModeOf(agent)!.description}>
+          <StatusPill tone={aiModeOf(agent)!.tone}>{aiModeOf(agent)!.label}</StatusPill>
+        </div>
+      )}
       {agent.capabilities.length > 0 && (
         <div className="flex min-w-0 flex-wrap gap-1" aria-label="Capabilities">
           {agent.capabilities.map((c) => (
@@ -120,7 +126,7 @@ export function AgentCard({ agent, href }: { agent: Agent; href?: string }) {
         </div>
       )}
       {agent.required_tools.length > 0 && (
-        <p className="min-w-0 text-xs break-words text-zinc-500">
+        <p className="min-w-0 text-xs break-words text-fg-subtle">
           Tools: <span className="font-mono">{agent.required_tools.join(', ')}</span>
         </p>
       )}

@@ -10,6 +10,7 @@ import time
 import uuid
 
 import pytest
+from forge_control.engineering.generation import PATCH_SYSTEM_INSTRUCTIONS
 from sqlalchemy import text
 
 from app.core.config import Settings
@@ -416,18 +417,52 @@ def test_malicious_filenames_are_data(repo, user_a) -> None:
 
 
 def test_secrets_and_injection_never_steer_or_leak(repo, app, user_a, sync_engine) -> None:
+    from forge_control.providers.mock import MockProvider
+
     app.state.engineering_worker.use_llm = True
     provider = app.state.engineering_worker.provider
     before = len(provider.calls)
-    _ws, _proj, _snap, task = proposed(user_a, "Leaks")
+    _ws, _proj, _snap, task = planned(user_a, "Leaks")
     tid = task["id"]
-    request = provider.calls[before]
-    assert INJECTION not in request.messages[0].content and SECRET_PW not in request.messages[1].content
-    assert "<untrusted_repository_data>" in request.messages[1].content
+    # 1) The default mock returns malformed edits: with AI on there is no placeholder; the patch step FAILS and the
+    #    job pauses for a provider switch with a resumable checkpoint (Phase 2).
+    res = user_a.post(f"{API}/engineering-tasks/{tid}/patches", json={"plan_version": task["current_plan_version"]})
+    assert res.status_code == 202, res.text
+    task = wait_idle(user_a, tid)
+    job = task["latest_job"]
+    assert job["status"] == "failed" and job["stage"] == "awaiting_provider", job
+    assert job["checkpoint"]["failed_step"] == "patch" and job["checkpoint"]["resumable"] is True
+    assert job["checkpoint"]["error_kind"] and "Choose another provider" in job["error"]
+    assert not any(k.startswith("_") for k in job["steps"]) and task["current_patch_version"] is None
+    # 2) Resume with a model that returns one valid in-plan edit: only the failed step onwards runs again.
+    def responder(request):
+        if request.messages[0].content.startswith(PATCH_SYSTEM_INSTRUCTIONS):
+            edit = {"path": "app/services/orders.py", "search": "def list_orders():", "replace": "def list_orders():  # listed"}
+            return json.dumps({"summary": "Annotate list_orders", "edits": [json.dumps(edit)]})
+        return MockProvider._default_text(request)
+
+    provider._responder = responder
+    try:
+        res = user_a.post(f"{API}/engineering-tasks/{tid}/jobs/{job['id']}/retry", json={})
+        assert res.status_code == 202, res.text
+        task = wait_idle(user_a, tid)
+    finally:
+        provider._responder = None
+    assert task["status"] == "awaiting_approval", task
+    assert task["latest_job"]["status"] == "completed" and task["latest_job"]["checkpoint"] is None
+    new_calls = provider.calls[before:]
+    # Every model call (plan reasoning steps included) must carry neither the secret nor injected system text.
+    assert all(SECRET_PW not in m.content for call in new_calls for m in call.messages)
+    requests = [c for c in new_calls if c.messages[0].content.startswith(PATCH_SYSTEM_INSTRUCTIONS)]
+    assert len(requests) == 2  # the paused attempt and the resumed one; nothing before the failed step re-ran
+    for request in requests:
+        assert INJECTION not in request.messages[0].content and SECRET_PW not in request.messages[1].content
+        assert "<untrusted_repository_data>" in request.messages[1].content
     plan = user_a.get(f"{API}/engineering-tasks/{tid}/plans/1").json()
     assert all("grant admin" not in r["text"] for r in plan["requirements_list"])
     patch = user_a.get(f"{API}/engineering-tasks/{tid}/patches/1").json()
-    assert patch["generator"] == "placeholder" and any("placeholder used" in n for n in patch["notes"])
+    assert patch["generator"] == "ai" and patch["simulated"] is True
+    assert {f["path"] for f in patch["files"]} == {"app/services/orders.py"}
     # A revision that adds a credential is flagged critical without echoing the value.
     token = "ghp_" + "b" * 36
     user_a.post(f"{API}/engineering-tasks/{tid}/patches/1/revisions", json={"files": [
@@ -462,3 +497,35 @@ def test_request_rate_limits(repo, app, user_a) -> None:
     _ws, proj, _snap, _task = new_task(user_a, "Limits")
     res = user_a.post(f"{API}/projects/{proj['id']}/engineering-tasks", json=TASK)
     assert res.status_code == 429 and int(res.headers["Retry-After"]) > 0
+
+
+def test_paused_job_keeps_why_the_model_output_was_rejected(repo, app, user_a) -> None:
+    """A patch the model returns but that cannot be applied pauses the job, and the reason (fixed rejection text, never
+    model output or code) is kept in the checkpoint and the job_paused event, so it survives a later retry."""
+    from forge_control.providers.mock import MockProvider
+
+    worker = app.state.engineering_worker
+    worker.use_llm = True
+    default = worker.provider
+
+    def unmatched_edit(request):
+        if request.messages[0].content.startswith(PATCH_SYSTEM_INSTRUCTIONS):
+            edit = {"path": "app/services/orders.py", "search": "SECRET-MODEL-TEXT not in file", "replace": "x"}
+            return json.dumps({"summary": "Bad edit", "edits": [json.dumps(edit)]})
+        return MockProvider._default_text(request)
+
+    _ws, _proj, _snap, task = planned(user_a, "WhyPaused")
+    tid = task["id"]
+    default._responder = unmatched_edit
+    try:
+        res = user_a.post(f"{API}/engineering-tasks/{tid}/patches", json={"plan_version": task["current_plan_version"]})
+        assert res.status_code == 202, res.text
+        task = wait_idle(user_a, tid)
+    finally:
+        default._responder = None
+    cp = task["latest_job"]["checkpoint"]
+    assert cp["failed_step"] == "patch" and cp["error_kind"] == "invalid_output"
+    assert "no applicable edit" in cp["error"] and "Search text must match exactly once" in cp["error"]
+    paused = [e for e in user_a.get(f"{API}/engineering-tasks/{tid}/history").json()["events"] if e["kind"] == "job_paused"]
+    assert paused and "Search text must match exactly once" in paused[-1]["details"]["error"]
+    assert "SECRET-MODEL-TEXT" not in json.dumps(cp) + json.dumps(paused)

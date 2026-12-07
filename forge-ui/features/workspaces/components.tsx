@@ -20,7 +20,7 @@ export function WorkspaceList({ workspaces }: { workspaces: Workspace[] }) {
         <li key={ws.id}>
           <Link
             href={`/workspaces/${ws.id}`}
-            className="block rounded-lg border border-zinc-200 p-4 transition hover:border-indigo-400 hover:shadow-sm dark:border-zinc-800 dark:hover:border-indigo-500"
+            className="block rounded-lg border border-line p-4 transition hover:border-accent hover:shadow-sm"
           >
             <div className="flex items-start justify-between gap-2">
               <h3 className="min-w-0 truncate font-medium" title={ws.name}>
@@ -28,8 +28,8 @@ export function WorkspaceList({ workspaces }: { workspaces: Workspace[] }) {
               </h3>
               <RoleBadge role={ws.role} />
             </div>
-            {ws.description && <p className="mt-1 line-clamp-2 text-sm break-words text-zinc-500">{ws.description}</p>}
-            <p className="mt-3 text-xs text-zinc-500">
+            {ws.description && <p className="mt-1 line-clamp-2 text-sm break-words text-fg-subtle">{ws.description}</p>}
+            <p className="mt-3 text-xs text-fg-subtle">
               {ws.project_count ?? 0} project{ws.project_count === 1 ? '' : 's'}
             </p>
           </Link>
@@ -105,7 +105,7 @@ export function WorkspaceSettingsForm({ workspace, onSaved }: { workspace: Works
         <Button type="submit" pending={pending}>
           Save changes
         </Button>
-        {message && <span className={`text-sm ${message.ok ? 'text-emerald-600' : 'text-red-600'}`}>{message.text}</span>}
+        {message && <span className={`text-sm ${message.ok ? 'text-success' : 'text-danger'}`}>{message.text}</span>}
       </div>
     </form>
   );
@@ -131,6 +131,14 @@ export function MembersPanel({ workspace, currentUserId }: { workspace: Workspac
     } else setError(result.error.message);
   }
 
+  async function onRoleChange(member: Member, next: 'editor' | 'viewer') {
+    if (next === member.role) return;
+    setError(undefined);
+    const result = await run(() => workspacesApi.changeRole(workspace.id, member.user_id, next));
+    if (result.ok) members.reload();
+    else setError(result.error.message);
+  }
+
   async function onRemove(member: Member) {
     if (!window.confirm(`Remove ${member.display_name} from ${workspace.name}?`)) return;
     const result = await run(() => workspacesApi.removeMember(workspace.id, member.user_id));
@@ -143,17 +151,30 @@ export function MembersPanel({ workspace, currentUserId }: { workspace: Workspac
       {members.status === 'loading' && <LoadingState />}
       {members.status === 'error' && <ErrorState message={members.error.message} onRetry={members.reload} />}
       {members.status === 'ready' && (
-        <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+        <ul className="divide-y divide-line">
           {members.data.map((m) => (
             <li key={m.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">
-                  {m.display_name} {m.user_id === currentUserId && <span className="text-zinc-500">(you)</span>}
+                  {m.display_name} {m.user_id === currentUserId && <span className="text-fg-subtle">(you)</span>}
                 </p>
-                <p className="truncate text-xs text-zinc-500">{m.email}</p>
+                <p className="truncate text-xs text-fg-subtle">{m.email}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <RoleBadge role={m.role} />
+                {isOwner && m.role !== 'owner' && m.user_id !== currentUserId ? (
+                  <select
+                    aria-label={`Role for ${m.display_name}`}
+                    value={m.role}
+                    disabled={pending}
+                    onChange={(e) => void onRoleChange(m, e.target.value as 'editor' | 'viewer')}
+                    className="rounded-md border border-line-strong bg-surface px-2 py-1 text-xs"
+                  >
+                    <option value="viewer">Viewer</option>
+                    <option value="editor">Editor</option>
+                  </select>
+                ) : (
+                  <RoleBadge role={m.role} />
+                )}
                 {m.role !== 'owner' && (isOwner || m.user_id === currentUserId) && (
                   <Button variant="ghost" onClick={() => onRemove(m)} disabled={pending}>
                     {m.user_id === currentUserId ? 'Leave' : 'Remove'}
@@ -165,9 +186,9 @@ export function MembersPanel({ workspace, currentUserId }: { workspace: Workspac
         </ul>
       )}
       {isOwner && (
-        <form onSubmit={onAdd} noValidate className="mt-4 flex flex-col gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+        <form onSubmit={onAdd} noValidate className="mt-4 flex flex-col gap-2 border-t border-line pt-4">
           <p className="text-sm font-medium">Add a member</p>
-          <p className="text-xs text-zinc-500">They must already have a ForgeOS account.</p>
+          <p className="text-xs text-fg-subtle">They must already have a ForgeOS account.</p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               aria-label="Member email"
@@ -175,13 +196,13 @@ export function MembersPanel({ workspace, currentUserId }: { workspace: Workspac
               placeholder="teammate@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="flex-1 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              className="flex-1 rounded-md border border-line-strong bg-surface px-3 py-2 text-sm"
             />
             <select
               aria-label="Role"
               value={role}
               onChange={(e) => setRole(e.target.value as 'editor' | 'viewer')}
-              className="rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              className="rounded-md border border-line-strong bg-surface px-3 py-2 text-sm"
             >
               <option value="viewer">Viewer</option>
               <option value="editor">Editor</option>
@@ -192,7 +213,7 @@ export function MembersPanel({ workspace, currentUserId }: { workspace: Workspac
           </div>
         </form>
       )}
-      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {error && <p className="mt-2 text-sm text-danger">{error}</p>}
     </Card>
   );
 }
@@ -207,11 +228,11 @@ export function AuditPanel({ workspaceId }: { workspaceId: string }) {
         (audit.data.length === 0 ? (
           <EmptyState title="No audit entries" />
         ) : (
-          <ul className="max-h-80 divide-y divide-zinc-200 overflow-y-auto text-sm dark:divide-zinc-800">
+          <ul className="max-h-80 divide-y divide-line overflow-y-auto text-sm">
             {audit.data.map((e) => (
               <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="min-w-0 break-all"><Badge>{e.action}</Badge></span>
-                <span className="text-xs text-zinc-500">{formatDate(e.created_at)}</span>
+                <span className="text-xs text-fg-subtle">{formatDate(e.created_at)}</span>
               </li>
             ))}
           </ul>

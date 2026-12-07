@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { Icon, type IconName } from '@/components/icons';
-import { Button } from '@/components/ui';
+import { Button, FOCUS_RING, cx } from '@/components/ui';
 import type { User } from '@/lib/api';
 
 export const NAV: { href: string; label: string; icon: IconName; also?: string[] }[] = [
@@ -20,7 +20,12 @@ export function isNavActive(pathname: string, item: (typeof NAV)[number]): boole
   return [item.href, ...(item.also ?? [])].some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
-const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500';
+const FOCUS = FOCUS_RING;
+
+/** Routes that need the full viewport width (the App Builder workspace: explorer + editor + side panel). */
+export function isWideRoute(pathname: string): boolean {
+  return /^\/builder\/[^/]+/.test(pathname);
+}
 
 function NavLinks({ pathname, onNavigate, vertical = false }: { pathname: string; onNavigate?: () => void; vertical?: boolean }) {
   return (
@@ -34,13 +39,14 @@ function NavLinks({ pathname, onNavigate, vertical = false }: { pathname: string
             href={item.href}
             onClick={onNavigate}
             aria-current={active ? 'page' : undefined}
-            className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-sm whitespace-nowrap transition-colors duration-150 ${FOCUS} ${vertical ? 'py-2' : ''} ${
-              active
-                ? 'bg-zinc-100 font-medium text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100'
-                : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100'
-            }`}
+            className={cx(
+              'flex shrink-0 items-center gap-2 rounded-control px-3 py-1.5 text-sm whitespace-nowrap transition-colors',
+              FOCUS,
+              vertical && 'py-2',
+              active ? 'bg-surface-muted font-medium text-fg' : 'text-fg-muted hover:bg-surface-muted hover:text-fg',
+            )}
           >
-            {vertical && <Glyph className={`h-4 w-4 ${active ? 'text-indigo-600 dark:text-indigo-400' : 'text-zinc-400'}`} />}
+            {vertical && <Glyph className={cx('h-4 w-4', active ? 'text-accent' : 'text-fg-subtle')} />}
             {item.label}
           </Link>
         );
@@ -49,7 +55,18 @@ function NavLinks({ pathname, onNavigate, vertical = false }: { pathname: string
   );
 }
 
-export function AppShell({ user, onLogout, children }: { user: User; onLogout: () => Promise<void>; children: ReactNode }) {
+export function AppShell({
+  user,
+  onLogout,
+  children,
+  headerSlot,
+}: {
+  user: User;
+  onLogout: () => Promise<void>;
+  children: ReactNode;
+  /** Global controls shown in the header (e.g. the AI model selector). Hidden below md; pages still offer their own. */
+  headerSlot?: ReactNode;
+}) {
   const pathname = usePathname();
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -78,12 +95,19 @@ export function AppShell({ user, onLogout, children }: { user: User; onLogout: (
     }
   };
 
+  const wide = isWideRoute(pathname);
   return (
-    <div className="min-h-screen">
-      <header className="sticky top-0 z-20 border-b border-zinc-200 bg-white/95 dark:border-zinc-800 dark:bg-zinc-950/95">
-        <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-2.5">
+    <div className="min-h-screen bg-canvas text-fg">
+      <a
+        href="#main"
+        className="sr-only z-30 rounded-control bg-surface px-3 py-2 text-sm font-medium shadow-overlay focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      >
+        Skip to content
+      </a>
+      <header className="sticky top-0 z-20 border-b border-line bg-surface/95 backdrop-blur supports-[backdrop-filter]:bg-surface/85">
+        <div className={cx('mx-auto flex items-center gap-4 px-4 py-2', wide ? 'max-w-none' : 'max-w-6xl')}>
           <Link href="/dashboard" className={`flex shrink-0 items-center gap-2 rounded-md font-semibold ${FOCUS}`}>
-            <span aria-hidden className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-sm font-bold text-white">
+            <span aria-hidden className="flex h-7 w-7 items-center justify-center rounded-control bg-accent text-sm font-bold text-accent-fg">
               F
             </span>
             ForgeOS
@@ -92,12 +116,13 @@ export function AppShell({ user, onLogout, children }: { user: User; onLogout: (
             <NavLinks pathname={pathname} />
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-3">
+            {headerSlot && <div className="hidden min-w-0 md:block">{headerSlot}</div>}
             {/* Shown only where there is room; it truncates rather than pushing the nav or button to wrap. */}
             <div className="hidden max-w-[14rem] min-w-0 text-right xl:block">
               <p className="truncate text-sm leading-tight font-medium" title={user.display_name}>
                 {user.display_name}
               </p>
-              <p className="truncate text-xs leading-tight text-zinc-500" title={user.email}>
+              <p className="truncate text-xs leading-tight text-fg-subtle" title={user.email}>
                 {user.email}
               </p>
             </div>
@@ -111,21 +136,22 @@ export function AppShell({ user, onLogout, children }: { user: User; onLogout: (
               aria-controls="mobile-nav"
               aria-label={menuOpen ? 'Close menu' : 'Open menu'}
               onClick={() => setMenuOpen((o) => !o)}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 sm:hidden dark:text-zinc-300 dark:hover:bg-zinc-800 ${FOCUS}`}
+              className={cx('inline-flex h-8 w-8 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg sm:hidden', FOCUS)}
             >
               {menuOpen ? <Icon.Close /> : <Icon.Menu />}
             </button>
           </div>
         </div>
         {menuOpen && (
-          <div id="mobile-nav" className="border-t border-zinc-200 px-4 py-3 motion-safe:animate-fb-fade-in sm:hidden dark:border-zinc-800">
+          <div id="mobile-nav" className="border-t border-line px-4 py-3 motion-safe:animate-fb-fade-in sm:hidden">
             <nav aria-label="Main" className="flex flex-col gap-1">
               <NavLinks pathname={pathname} vertical onNavigate={() => setMenuOpen(false)} />
             </nav>
-            <div className="mt-3 flex items-center justify-between gap-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+            {headerSlot && <div className="mt-3 border-t border-line pt-3">{headerSlot}</div>}
+            <div className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-3">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium">{user.display_name}</p>
-                <p className="truncate text-xs text-zinc-500">{user.email}</p>
+                <p className="truncate text-xs text-fg-subtle">{user.email}</p>
               </div>
               <Button variant="secondary" pending={loggingOut} onClick={signOut}>
                 Sign out
@@ -134,7 +160,9 @@ export function AppShell({ user, onLogout, children }: { user: User; onLogout: (
           </div>
         )}
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-8">{children}</main>
+      <main id="main" tabIndex={-1} className={cx('mx-auto px-4 outline-none', wide ? 'max-w-none py-4' : 'max-w-6xl py-8')}>
+        {children}
+      </main>
     </div>
   );
 }

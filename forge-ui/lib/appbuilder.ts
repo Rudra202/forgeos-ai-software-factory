@@ -88,6 +88,8 @@ export interface VersionSummary {
   deleted_paths: string[];
   created_at: string;
   finished_at: string | null;
+  /** Provider/model requested for this build (null = server default). */
+  selection?: { provider: string; model: string | null } | null;
   /** App Builder 2.0: current agent stage, progress 0..100, real model calls made. */
   stage?: string | null;
   progress?: number;
@@ -124,8 +126,21 @@ export interface Finding {
   source: 'inspection' | 'review';
 }
 
+export type ApprovalDecision = 'approved' | 'changes_requested' | 'pending';
+
+/** Latest reviewer sign-off on a version (append-only audit history server-side). Never runs or deploys code. */
+export interface Approval {
+  version: number;
+  decision: ApprovalDecision;
+  note: string | null;
+  by: string | null;
+  at: string | null;
+}
+
 export interface VersionDetail extends VersionSummary {
   files: AppFile[];
+  /** Absent from older APIs: treat as pending. */
+  approval?: Approval;
   requirements?: Requirement[];
   plan?: BuildPlan | null;
   inspection?: Finding[];
@@ -200,6 +215,18 @@ export function statusTone(status: BuildStatus): 'amber' | 'green' | 'red' | 'in
 
 export function statusLabel(status: BuildStatus): string {
   return { queued: 'Queued', running: 'Building', succeeded: 'Ready', failed: 'Failed', cancelled: 'Cancelled' }[status] ?? status;
+}
+
+/**
+ * Split a build error into a one-line headline and the remaining detail (hint), so a failure is stated in full once
+ * (the rebuild bar) and only as a headline elsewhere (chat, toast).
+ */
+export function splitError(error: string | null | undefined): { headline: string; detail: string } {
+  const text = (error ?? '').trim();
+  if (!text) return { headline: 'Failed', detail: '' };
+  const m = /^(.{12,240}?[.)])\s+(?=[A-Z])/.exec(text);
+  if (!m || !m[1]) return { headline: text, detail: '' };
+  return { headline: m[1], detail: text.slice(m[0].length).trim() };
 }
 
 /** Who produced a version, stated honestly: demo template output is never called AI. */

@@ -189,3 +189,26 @@ describe('app shell navigation', () => {
     expect(out).toContain('title="A very long display name indeed"');
   });
 });
+
+describe('app shell (Phase 3)', () => {
+  it('has a skip link to the main landmark and renders the header slot', async () => {
+    const { AppShell: Shell } = await import('../components/AppShell');
+    const out = renderToStaticMarkup(
+      <Shell user={{ id: 'u', email: 'a@example.com', display_name: 'A' } as never} onLogout={async () => undefined} headerSlot={<span>MODEL-SLOT</span>}>
+        <p>x</p>
+      </Shell>,
+    );
+    expect(out).toContain('href="#main"');
+    expect(out).toContain('Skip to content');
+    expect(out).toContain('id="main"');
+    expect(out).toContain('MODEL-SLOT');
+  });
+
+  it('gives only App Builder workspace routes the full width', async () => {
+    const { isWideRoute } = await import('../components/AppShell');
+    expect(isWideRoute('/builder/abc')).toBe(true);
+    expect(isWideRoute('/builder/abc/files')).toBe(true);
+    expect(isWideRoute('/builder')).toBe(false);
+    expect(isWideRoute('/dashboard')).toBe(false);
+  });
+});

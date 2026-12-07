@@ -49,13 +49,13 @@ export function PreviewBody({
   if (url && preview) {
     return (
       <div className="flex min-h-0 flex-1 flex-col motion-safe:animate-fb-fade-in">
-        <div className="flex items-center gap-2 border-b border-zinc-200/80 px-3 py-1.5 text-xs dark:border-zinc-800">
-          <span className="min-w-0 flex-1 truncate rounded-md bg-zinc-100 px-2 py-1 font-mono text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{url}</span>
-          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-indigo-600 hover:underline dark:text-indigo-400">
+        <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-xs">
+          <span className="min-w-0 flex-1 truncate rounded-md bg-surface-muted px-2 py-1 font-mono text-fg-muted">{url}</span>
+          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
             Open <Icon.External className="h-3 w-3" />
           </a>
         </div>
-        <iframe key={frameKey} title={`Preview of version ${preview.version}`} src={url} sandbox="allow-scripts allow-forms" className="min-h-80 w-full flex-1 bg-white" />
+        <iframe key={frameKey} title={`Preview of version ${preview.version}`} src={url} sandbox="allow-scripts allow-forms" className="min-h-80 w-full flex-1 bg-surface" />
       </div>
     );
   }
@@ -67,11 +67,11 @@ export function PreviewBody({
 
   return (
     <div className="flex flex-col gap-4 p-4 motion-safe:animate-fb-fade-in">
-      <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/60 px-4 py-8 text-center dark:border-zinc-700 dark:bg-zinc-950/40">
+      <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-line-strong bg-surface-muted px-4 py-8 text-center">
         <span
           className={cx(
             'flex h-10 w-10 items-center justify-center rounded-full',
-            blocked ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800',
+            blocked ? 'bg-warning-soft text-warning' : 'bg-surface-muted text-fg-subtle',
           )}
         >
           {live ? (
@@ -83,7 +83,7 @@ export function PreviewBody({
           )}
         </span>
         <div>
-          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          <p className="text-sm font-semibold text-fg">
             {live
               ? preview!.status === 'running'
                 ? 'Preview running, but no viewable URL was reported'
@@ -98,28 +98,28 @@ export function PreviewBody({
                       ? 'Preview stopped'
                       : 'No preview running'}
           </p>
-          {reason && <p className="mt-1 max-w-md text-sm text-zinc-600 dark:text-zinc-400">{reason}</p>}
+          {reason && <p className="mt-1 max-w-md text-sm text-fg-muted">{reason}</p>}
           {!reason && !blocked && !live && (
-            <p className="mt-1 max-w-md text-sm text-zinc-500">Start a preview to ask the server for an isolated runtime. Generated code never runs outside one.</p>
+            <p className="mt-1 max-w-md text-sm text-fg-subtle">Start a preview to ask the server for an isolated runtime. Generated code never runs outside one.</p>
           )}
         </div>
       </div>
       {missing.length > 0 && (
         <div>
-          <h3 className="mb-1.5 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">Missing prerequisites</h3>
+          <h3 className="mb-1.5 text-[11px] font-semibold tracking-wide text-fg-subtle uppercase">Missing prerequisites</h3>
           <ul aria-label="Missing preview prerequisites" className="flex flex-col gap-1">
             {missing.map((m) => (
-              <li key={m} className="flex items-start gap-2 text-sm text-zinc-700 dark:text-zinc-300">
-                <Icon.XCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+              <li key={m} className="flex items-start gap-2 text-sm text-fg-muted">
+                <Icon.XCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                 {m}
               </li>
             ))}
           </ul>
         </div>
       )}
-      <p className="text-xs text-zinc-500">
+      <p className="text-xs text-fg-subtle">
         ForgeOS never runs generated code on this host or in the API. You can always download the ZIP and run it locally with{' '}
-        <code className="rounded bg-zinc-100 px-1 font-mono dark:bg-zinc-800">npm install && npm run dev</code>.
+        <code className="rounded bg-surface-muted px-1 font-mono">npm install && npm run dev</code>.
       </p>
     </div>
   );
@@ -162,9 +162,9 @@ export function PreviewPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200/80 px-3 py-2 dark:border-zinc-800">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
         {preview ? <Pill tone={TONE[preview.status]}>{PREVIEW_STATUS_LABEL[preview.status]}</Pill> : <Pill>Not started</Pill>}
-        {preview && <span className="text-[11px] text-zinc-500">v{preview.version} · {formatTime(preview.created_at)}</span>}
+        {preview && <span className="text-[11px] text-fg-subtle">v{preview.version} · {formatTime(preview.created_at)}</span>}
         <span className="ml-auto flex items-center gap-1">
           <IconBtn
             label="Refresh preview status"

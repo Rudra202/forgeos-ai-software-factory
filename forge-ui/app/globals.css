@@ -1,7 +1,99 @@
 @import 'tailwindcss';
 
+/* ---- ForgeOS design tokens (Phase 3) -------------------------------------------------------------------------
+   Restrained system: a neutral scale, ONE accent (indigo), and semantic colours used only where they carry meaning
+   (success / warning / danger). Components use the semantic utilities generated from @theme below
+   (bg-surface, text-fg-muted, border-line, bg-accent, text-danger, rounded-card, shadow-card, ...), never raw hues.
+   Light/dark values live in CSS variables so one class works in both schemes. */
 :root {
   color-scheme: light dark;
+
+  --fos-canvas: #f7f7f8;          /* app background */
+  --fos-surface: #ffffff;         /* cards, panels */
+  --fos-surface-muted: #f4f4f5;   /* subtle fills: table heads, code, inactive tabs */
+  --fos-surface-sunken: #fafafa;  /* editors, inset areas */
+  --fos-line: #e4e4e7;            /* default borders */
+  --fos-line-strong: #d4d4d8;     /* inputs, dividers that must read */
+  --fos-fg: #18181b;              /* primary text */
+  --fos-fg-muted: #52525b;        /* secondary text (AA on surface) */
+  --fos-fg-subtle: #71717a;       /* tertiary text, metadata (AA on surface) */
+
+  --fos-accent: #4f46e5;          /* the one accent: primary actions, focus, selection */
+  --fos-accent-hover: #4338ca;
+  --fos-accent-fg: #ffffff;
+  --fos-accent-soft: #eef2ff;     /* selected rows, accent badges */
+  --fos-accent-soft-fg: #3730a3;
+
+  --fos-success: #047857;  --fos-success-soft: #ecfdf5;
+  --fos-warning: #b45309;  --fos-warning-soft: #fffbeb;
+  --fos-danger:  #b91c1c;  --fos-danger-soft:  #fef2f2;
+  --fos-danger-hover: #991b1b;
+
+  --fos-focus: #6366f1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fos-canvas: #09090b;
+    --fos-surface: #18181b;
+    --fos-surface-muted: #27272a;
+    --fos-surface-sunken: #111113;
+    --fos-line: #27272a;
+    --fos-line-strong: #3f3f46;
+    --fos-fg: #f4f4f5;
+    --fos-fg-muted: #a1a1aa;
+    --fos-fg-subtle: #8b8b94;
+
+    --fos-accent: #6366f1;
+    --fos-accent-hover: #818cf8;
+    --fos-accent-fg: #ffffff;
+    --fos-accent-soft: #1e1b4b;
+    --fos-accent-soft-fg: #c7d2fe;
+
+    --fos-success: #34d399;  --fos-success-soft: #022c22;
+    --fos-warning: #fbbf24;  --fos-warning-soft: #2a1d05;
+    --fos-danger:  #f87171;  --fos-danger-soft:  #2a0a0a;
+    --fos-danger-hover: #fca5a5;
+
+    --fos-focus: #818cf8;
+  }
+}
+
+@theme inline {
+  --color-canvas: var(--fos-canvas);
+  --color-surface: var(--fos-surface);
+  --color-surface-muted: var(--fos-surface-muted);
+  --color-surface-sunken: var(--fos-surface-sunken);
+  --color-line: var(--fos-line);
+  --color-line-strong: var(--fos-line-strong);
+  --color-fg: var(--fos-fg);
+  --color-fg-muted: var(--fos-fg-muted);
+  --color-fg-subtle: var(--fos-fg-subtle);
+  --color-accent: var(--fos-accent);
+  --color-accent-hover: var(--fos-accent-hover);
+  --color-accent-fg: var(--fos-accent-fg);
+  --color-accent-soft: var(--fos-accent-soft);
+  --color-accent-soft-fg: var(--fos-accent-soft-fg);
+  --color-success: var(--fos-success);
+  --color-success-soft: var(--fos-success-soft);
+  --color-warning: var(--fos-warning);
+  --color-warning-soft: var(--fos-warning-soft);
+  --color-danger: var(--fos-danger);
+  --color-danger-soft: var(--fos-danger-soft);
+  --color-danger-hover: var(--fos-danger-hover);
+  --color-focus: var(--fos-focus);
+}
+
+@theme {
+  /* Radii: controls / cards / overlays. */
+  --radius-control: 0.375rem;
+  --radius-card: 0.5rem;
+  --radius-overlay: 0.75rem;
+  /* Shadows: restrained, two levels. */
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+  --shadow-overlay: 0 8px 24px -6px rgb(0 0 0 / 0.16), 0 2px 6px -2px rgb(0 0 0 / 0.08);
+  /* Motion: short and subtle; the global reduced-motion rule below reduces all of it to ~0. */
+  --default-transition-duration: 120ms;
 }
 
 /* ---- App Builder motion (restrained; disabled under prefers-reduced-motion) ---- */

@@ -56,11 +56,11 @@ export default function ProjectPage() {
           <StatusBadge status={p.status} />
           <RoleBadge role={p.role} />
         </div>
-        {p.description && <p className="mt-1 max-w-3xl whitespace-pre-line text-sm text-zinc-500">{p.description}</p>}
-        <p className="mt-2 text-xs text-zinc-500">
+        {p.description && <p className="mt-1 max-w-3xl whitespace-pre-line text-sm text-fg-subtle">{p.description}</p>}
+        <p className="mt-2 text-xs text-fg-subtle">
           Created {formatDate(p.created_at)} · Updated {formatDate(p.updated_at)}
         </p>
-        <Link href={`/builder/${p.id}`} className="mt-2 inline-block text-sm text-indigo-600 hover:underline">
+        <Link href={`/builder/${p.id}`} className="mt-2 inline-block text-sm text-accent hover:underline">
           Open in App builder
         </Link>
       </div>
@@ -71,7 +71,7 @@ export default function ProjectPage() {
           <ProjectIntelligenceCard projectId={p.id} role={p.role} projectStatus={p.status} />
           <EngineeringTasksCard projectId={p.id} role={p.role} projectStatus={p.status} />
           {canEdit && p.status === 'active' && (
-            <Card title="Start a workflow" actions={<Link href="/agents" className="text-xs text-indigo-600 hover:underline">View workflows</Link>}>
+            <Card title="Start a workflow" actions={<Link href="/agents" className="text-xs text-accent hover:underline">View workflows</Link>}>
               {catalog.status === 'loading' && <LoadingState />}
               {catalog.status === 'error' && <ErrorState message={catalog.error.message} onRetry={catalog.reload} />}
               {catalog.status === 'ready' && (
@@ -83,7 +83,7 @@ export default function ProjectPage() {
             {runs.status === 'loading' && <LoadingState />}
             {runs.status === 'error' && <ErrorState message={runs.error.message} onRetry={runs.reload} />}
             {runs.status === 'ready' && runs.refreshError && (
-              <p role="status" className="mb-2 text-xs text-amber-700 dark:text-amber-300">
+              <p role="status" className="mb-2 text-xs text-warning">
                 Refresh failed ({runs.refreshError.message}); showing the last loaded list.
               </p>
             )}
@@ -103,7 +103,7 @@ export default function ProjectPage() {
           {p.role === 'owner' && <DeleteProjectPanel project={p} onDeleted={() => router.replace(`/workspaces/${ws.id}`)} />}
           {!canEdit && (
             <Card title="Read-only">
-              <p className="text-sm text-zinc-500">You have viewer access to this project.</p>
+              <p className="text-sm text-fg-subtle">You have viewer access to this project.</p>
             </Card>
           )}
         </div>

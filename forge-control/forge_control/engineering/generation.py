@@ -7,7 +7,9 @@ Two generators, chosen per job:
   in the user message, the repository part inside ``<untrusted_repository_data>``. The model may only return
   search/replace edits for files *in the plan*; each search text must occur exactly once in the real base content.
   Every other edit is rejected and recorded. Output from the mock provider is labelled simulated.
-* ``placeholder`` (default, and the fallback when the provider is disabled, fails or returns nothing usable): a
+  If the provider fails, its output is invalid or no edit is applicable, ``GenerationFailed`` is raised (the step
+  fails and the job can resume with another provider): there is **no placeholder fallback** while AI is enabled.
+* ``placeholder`` (only when AI patch generation is disabled): a
   deterministic, clearly marked comment per planned file (and a skipped test stub for planned test files). It
   exercises review, validation and approval end to end; it is **not an implementation** and says so in the diff,
   the summary and the UI.
@@ -39,6 +41,15 @@ PATCH_SYSTEM_INSTRUCTIONS = (
     "'edits' (array of strings, each a JSON object with keys path, search, replace)."
 )
 SCHEMA = {"summary": "string", "edits": "string_list"}
+
+
+class GenerationFailed(Exception):
+    """The AI generator produced no usable proposal. ``kind``/``retryable`` follow ``ProviderError``."""
+
+    def __init__(self, message: str, *, kind: str = "invalid_output", retryable: bool = False,
+                 provider: str | None = None, model: str | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.retryable, self.provider, self.model = kind, retryable, provider, model
 
 _COMMENT: dict[str, tuple[str, str]] = {}
 for _exts, _style in ((("py", "rb", "sh", "yml", "yaml", "toml", "r", "pl", "ps1", "cfg", "ini"), ("# ", "")),
@@ -124,7 +135,9 @@ def build_ai_request(task: str, understanding: dict[str, Any], plan: dict[str, A
 
 
 def generate(task: str, understanding: dict[str, Any], plan: dict[str, Any], access: BoundedSnapshotAccess,
-             store: ProposalStore, provider: LLMProvider | None, frameworks: set[str]) -> None:
+             store: ProposalStore, provider: LLMProvider | None, frameworks: set[str]) -> dict[str, Any] | None:
+    """Fill ``store``. With a provider: returns the completion's provider/model/simulated/usage, or raises
+    ``GenerationFailed``. Without one: the labelled placeholder, returns None."""
     ws = store.workspace
     assert ws is not None
     changes = {c["path"]: c for c in plan["file_changes"]}
@@ -132,60 +145,68 @@ def generate(task: str, understanding: dict[str, Any], plan: dict[str, Any], acc
     if provider is not None:
         try:
             completion = provider.complete(build_ai_request(task, understanding, plan, access))
+        except ProviderError as exc:
+            raise GenerationFailed(str(exc), kind=exc.kind, retryable=exc.retryable) from None
+        meta = {"provider": completion.provider, "model": completion.model, "simulated": bool(completion.simulated),
+                "usage": dict(completion.usage)}
+        try:
             fields = parse_structured(completion.text, SCHEMA)
-        except (ProviderError, ValueError) as exc:
-            kind = getattr(exc, "kind", "invalid_output")
-            ws.notes.append(f"AI provider output unusable ({type(exc).__name__}: {kind}); placeholder used instead")
-        else:
-            per_file: dict[str, list[dict[str, str]]] = {}
-            parsed, refused = _parse_edits(fields["edits"])
-            if refused:
-                ws.notes.append(f"Refused {refused} malformed edit(s) from the AI provider")
-            for edit in parsed:
-                if edit["path"] not in changes:
-                    ws.reject(edit["path"], "Edit targets a file outside the plan")
+        except ValueError as exc:
+            raise GenerationFailed(f"Output validation failed: {exc}", provider=completion.provider,
+                                   model=completion.model) from None
+        per_file: dict[str, list[dict[str, str]]] = {}
+        parsed, refused = _parse_edits(fields["edits"])
+        if refused:
+            ws.notes.append(f"Refused {refused} malformed edit(s) from the AI provider")
+        for edit in parsed:
+            if edit["path"] not in changes:
+                ws.reject(edit["path"], "Edit targets a file outside the plan")
+                continue
+            per_file.setdefault(edit["path"], []).append(edit)
+        for path, edits in per_file.items():
+            change = changes[path]
+            if len(edits) > MAX_EDITS_PER_FILE:
+                ws.reject(path, "Too many edits for one file")
+                continue
+            if change["change_type"] == "add":
+                if len(edits) != 1 or edits[0]["search"]:
+                    ws.reject(path, "A new file needs exactly one edit with an empty search")
                     continue
-                per_file.setdefault(edit["path"], []).append(edit)
-            for path, edits in per_file.items():
-                change = changes[path]
-                if len(edits) > MAX_EDITS_PER_FILE:
-                    ws.reject(path, "Too many edits for one file")
+                new = edits[0]["replace"]
+            else:
+                base = access.read_raw(path)
+                if base is None:
+                    ws.reject(path, "Base content unavailable")
                     continue
-                if change["change_type"] == "add":
-                    if len(edits) != 1 or edits[0]["search"]:
-                        ws.reject(path, "A new file needs exactly one edit with an empty search")
-                        continue
-                    new = edits[0]["replace"]
-                else:
-                    base = access.read_raw(path)
-                    if base is None:
-                        ws.reject(path, "Base content unavailable")
-                        continue
-                    new, problem = base, None
-                    crlf = "\r\n" in base
-                    for edit in edits:
-                        search = edit["search"].replace("\r\n", "\n")
-                        replace = edit["replace"].replace("\r\n", "\n")
-                        if crlf:
-                            search, replace = search.replace("\n", "\r\n"), replace.replace("\n", "\r\n")
-                        if not search or new.count(search) != 1:
-                            problem = "Search text must match exactly once in the current file"
-                            break
-                        new = new.replace(search, replace, 1)
-                    if problem:
-                        ws.reject(path, problem)
-                        continue
-                if redact(new).count > (redact(access.read_raw(path) or "").count if change["change_type"] != "add" else 0):
-                    ws.reject(path, "Generated change introduces a credential-like value")
+                new, problem = base, None
+                crlf = "\r\n" in base
+                for edit in edits:
+                    search = edit["search"].replace("\r\n", "\n")
+                    replace = edit["replace"].replace("\r\n", "\n")
+                    if crlf:
+                        search, replace = search.replace("\n", "\r\n"), replace.replace("\n", "\r\n")
+                    if not search or new.count(search) != 1:
+                        problem = "Search text must match exactly once in the current file"
+                        break
+                    new = new.replace(search, replace, 1)
+                if problem:
+                    ws.reject(path, problem)
                     continue
-                store.propose(path, change["change_type"], new, reason=change["reason"],
-                              requirement_keys=change["requirement_keys"], unit_keys=change["unit_keys"])
-            if ws.files:
-                ws.generator, ws.simulated = "ai", bool(completion.simulated)
-                ws.summary = (("[SIMULATED] " if completion.simulated else "") + fields["summary"])[:1000]
-                ws.notes.append(f"Generated by {completion.provider} ({completion.model})")
-                return
-            ws.notes.append("AI provider returned no applicable edits; placeholder used instead")
+            if redact(new).count > (redact(access.read_raw(path) or "").count if change["change_type"] != "add" else 0):
+                ws.reject(path, "Generated change introduces a credential-like value")
+                continue
+            store.propose(path, change["change_type"], new, reason=change["reason"],
+                          requirement_keys=change["requirement_keys"], unit_keys=change["unit_keys"])
+        if ws.files:
+            ws.generator, ws.simulated = "ai", bool(completion.simulated)
+            ws.summary = (("[SIMULATED] " if completion.simulated else "") + fields["summary"])[:1000]
+            ws.notes.append(f"Generated by {completion.provider} ({completion.model})")
+            return meta
+        # Fixed reason strings only (never model text or file content), so the failure is diagnosable after the fact.
+        reasons = list(dict.fromkeys(str(r.get("reason", ""))[:80] for r in ws.rejected if isinstance(r, dict)))[:3]
+        raise GenerationFailed(f"The model returned no applicable edit ({len(parsed)} parsed, {refused} malformed, "
+                               f"{len(ws.rejected)} rejected)" + (f": {'; '.join(reasons)}" if reasons else ""),
+                               provider=completion.provider, model=completion.model)
     ws.generator, ws.simulated = "placeholder", True
     for path, change in changes.items():
         original = None if change["change_type"] == "add" else access.read_raw(path)
@@ -199,4 +220,5 @@ def generate(task: str, understanding: dict[str, Any], plan: dict[str, Any], acc
         store.propose(path, change["change_type"], new, reason=change["reason"],
                       requirement_keys=change["requirement_keys"], unit_keys=change["unit_keys"])
     ws.summary = (f"{PLACEHOLDER_MARK}: marks {len(ws.files)} planned file(s). No real implementation was generated "
-                  "(AI patch generation is disabled or produced nothing usable). Edit the files to propose real changes.")
+                  "(AI patch generation is disabled). Edit the files to propose real changes.")
+    return None

@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import Conflict, DomainError, NotFound, TooManyRequests
-from app.models import AppBuildEvent, AppVersion, Project, User, WorkspaceMember
+from app.models import AppBuildEvent, AppVersion, AuditLog, Project, User, WorkspaceMember
 from app.security import attempt_limits
 from app.services import audit
 from app.services.tenancy import create_project, project_access, workspace_access
@@ -123,26 +123,34 @@ async def _lock_editable(db: AsyncSession, user: User, project_id: uuid.UUID) ->
 
 
 async def create_app(db: AsyncSession, user: User, *, workspace_id: uuid.UUID, name: str, prompt: str,
-                     settings: Settings, ip: str | None, wake: Callable[[], None]) -> tuple[Project, str, AppVersion]:
+                     settings: Settings, ip: str | None, wake: Callable[[], None],
+                     selection: dict[str, Any] | None = None) -> tuple[Project, str, AppVersion]:
     """Create a project (existing project infrastructure) and queue version 1 from the description."""
     await workspace_access(db, user, workspace_id, "editor")
     await _limits(db, user, workspace_id, settings)
     access = await create_project(db, user, workspace_id, name=name, description=prompt[:2000], ip=ip)
-    version = await _queue(db, user, access.project, kind="generate", prompt=prompt, base_version=None, ip=ip)
+    version = await _queue(db, user, access.project, kind="generate", prompt=prompt, base_version=None, ip=ip,
+                           selection=selection)
     wake()
     return access.project, access.role, version
 
 
 async def _queue(db: AsyncSession, user: User, project: Project, *, kind: str, prompt: str, base_version: int | None,
-                 ip: str | None, source_version: int | None = None) -> AppVersion:
+                 ip: str | None, source_version: int | None = None, selection: dict[str, Any] | None = None,
+                 rebuild_of: int | None = None) -> AppVersion:
     row = AppVersion(project_id=project.id, version=await _next_version(db, project.id), kind=kind, status="queued",
                      stack=STACK, prompt=prompt, base_version=base_version,
-                     source_version=source_version if source_version is not None else base_version, created_by=user.id)
+                     source_version=source_version if source_version is not None else base_version, created_by=user.id,
+                     usage={"selection": selection} if selection else {})
     db.add(row)
     await db.flush()
     details: dict[str, Any] = {"version": row.version}
     if row.source_version is not None and row.source_version != base_version:
         details["from"] = row.source_version
+    if selection:
+        details["selection"] = selection
+    if rebuild_of is not None:
+        details["rebuild_of"] = rebuild_of
     audit.record(db, f"appbuilder.{kind}", actor_id=user.id, ip=ip, workspace_id=project.workspace_id,
                  target_type="project", target_id=project.id, details=details)
     await db.commit()
@@ -152,7 +160,8 @@ async def _queue(db: AsyncSession, user: User, project: Project, *, kind: str, p
 
 async def request_change(db: AsyncSession, user: User, project_id: uuid.UUID, *, prompt: str,
                          base_version: int | None, settings: Settings, ip: str | None,
-                         wake: Callable[[], None], from_version: int | None = None) -> AppVersion:
+                         wake: Callable[[], None], from_version: int | None = None,
+                         selection: dict[str, Any] | None = None) -> AppVersion:
     """Queue a generation (no version yet) or a modification. ``base_version`` must be the current version (stale
     guard); ``from_version`` optionally selects an earlier succeeded version whose files the change builds on."""
     project = await _lock_editable(db, user, project_id)
@@ -161,7 +170,8 @@ async def request_change(db: AsyncSession, user: User, project_id: uuid.UUID, *,
     if current is None:
         if base_version is not None or from_version is not None:
             raise Conflict("This app has no generated version yet.")
-        row = await _queue(db, user, project, kind="generate", prompt=prompt, base_version=None, ip=ip)
+        row = await _queue(db, user, project, kind="generate", prompt=prompt, base_version=None, ip=ip,
+                           selection=selection)
     else:
         if base_version != current.version:
             raise Conflict(f"The app changed since you loaded it (current version is {current.version}). "
@@ -175,9 +185,38 @@ async def request_change(db: AsyncSession, user: User, project_id: uuid.UUID, *,
                 raise NotFound("The selected version does not exist or has no files")
             source = from_version
         row = await _queue(db, user, project, kind="modify", prompt=prompt, base_version=current.version, ip=ip,
-                           source_version=source)
+                           source_version=source, selection=selection)
     wake()
     return row
+
+
+async def rebuild(db: AsyncSession, user: User, project_id: uuid.UUID, version: int, *, settings: Settings,
+                  ip: str | None, wake: Callable[[], None], selection: dict[str, Any] | None = None) -> AppVersion:
+    """Re-run a failed or cancelled build as a NEW version (the failed one is kept), optionally with another
+    provider. Only the latest version can be rebuilt, and only while the app is still where it was built from."""
+    project = await _lock_editable(db, user, project_id)
+    row = (await db.execute(select(AppVersion).where(AppVersion.project_id == project_id,
+                                                     AppVersion.version == version))).scalars().first()
+    if row is None:
+        raise NotFound("Version not found")
+    if row.status not in ("failed", "cancelled") or row.kind == "restore":
+        raise Conflict("Only a failed or cancelled build can be rebuilt")
+    if await _next_version(db, project_id) != version + 1:
+        raise Conflict("Only the latest version can be rebuilt. Request a change instead.")
+    await _limits(db, user, project.workspace_id, settings)
+    current = await _current(db, project_id)
+    if row.kind == "generate":
+        if current is not None:
+            raise Conflict("This app already has a version. Request a change instead.")
+        new = await _queue(db, user, project, kind="generate", prompt=row.prompt, base_version=None, ip=ip,
+                           selection=selection, rebuild_of=version)
+    else:
+        if current is None or current.version != row.base_version:
+            raise Conflict("The app changed since this build was requested. Request the change again.")
+        new = await _queue(db, user, project, kind="modify", prompt=row.prompt, base_version=current.version, ip=ip,
+                           source_version=row.source_version, selection=selection, rebuild_of=version)
+    wake()
+    return new
 
 
 async def restore(db: AsyncSession, user: User, project_id: uuid.UUID, version: int, *, base_version: int,
@@ -313,3 +352,45 @@ async def cancel(db: AsyncSession, user: User, project_id: uuid.UUID, version: i
     await db.commit()
     await db.refresh(row)
     return row
+
+
+APPROVAL_ACTION = "appbuilder.approval"
+APPROVAL_DECISIONS = ("approved", "changes_requested")
+
+
+async def approval_state(db: AsyncSession, project_id: uuid.UUID, version: int) -> dict[str, Any]:
+    """The latest reviewer decision on a version (``pending`` when none). Decisions are append-only audit rows, so
+    the full approval history stays in the audit log and no schema change is needed."""
+    row = (await db.execute(
+        select(AuditLog, User.display_name).outerjoin(User, User.id == AuditLog.actor_id)
+        .where(AuditLog.action == APPROVAL_ACTION, AuditLog.target_type == "project",
+               AuditLog.target_id == str(project_id), AuditLog.details["version"].astext == str(version))
+        .order_by(AuditLog.id.desc()).limit(1))).first()
+    if row is None:
+        return {"version": version, "decision": "pending", "note": None, "by": None, "at": None}
+    log, name = row
+    return {"version": version, "decision": log.details.get("decision", "pending"), "note": log.details.get("note"),
+            "by": name, "at": log.created_at}
+
+
+async def decide(db: AsyncSession, user: User, project_id: uuid.UUID, version: int, *, decision: str,
+                 note: str | None, expected: str | None, ip: str | None) -> dict[str, Any]:
+    """Record an editor's approval (or a request for changes) on a succeeded version. Sign-off only: approval never
+    runs, previews, installs or deploys the generated code; the ZIP export stays the only way code leaves ForgeOS."""
+    if decision not in APPROVAL_DECISIONS:
+        raise Unprocessable("Unknown decision")
+    access = await project_access(db, user, project_id, "editor")
+    await db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
+    if access.project.status != "active":
+        raise Conflict("Archived projects are read-only")
+    row = await version_detail(db, user, project_id, version)
+    if row.status != "succeeded" or not row.files:
+        raise Conflict("Only a successfully generated version can be approved")
+    current = await approval_state(db, project_id, version)
+    if expected is not None and current["decision"] != expected:
+        raise Conflict(f"Version {version} is now '{current['decision']}'. Reload and try again.")
+    audit.record(db, APPROVAL_ACTION, actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
+                 target_type="project", target_id=project_id,
+                 details={"version": version, "decision": decision, "note": note})
+    await db.commit()
+    return await approval_state(db, project_id, version)

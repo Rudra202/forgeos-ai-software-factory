@@ -1,5 +1,7 @@
 import { apiRequest, type AuditEntry, type Member, type Project, type Workspace } from '@/lib/api';
 
+import { activityQuery, type ActivityPage, type ActivitySource } from './activity';
+
 const ws = (id: string) => `/workspaces/${encodeURIComponent(id)}`;
 
 export const workspacesApi = {
@@ -18,4 +20,10 @@ export const workspacesApi = {
   createProject: (id: string, body: { name: string; description: string }) =>
     apiRequest<Project>(`${ws(id)}/projects`, { method: 'POST', body }),
   audit: (id: string, signal?: AbortSignal) => apiRequest<AuditEntry[]>(`${ws(id)}/audit`, { signal }),
+  /** Owner only; ownership is never granted here. */
+  changeRole: (id: string, userId: string, role: 'editor' | 'viewer') =>
+    apiRequest<Member>(`${ws(id)}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: { role } }),
+  /** Any member. `source` repeats, so the query string is built here rather than with `query`. */
+  activity: (id: string, opts: { cursor?: string | null; limit?: number; sources?: readonly ActivitySource[] } = {}, signal?: AbortSignal) =>
+    apiRequest<ActivityPage>(`${ws(id)}/activity${activityQuery(opts)}`, { signal }),
 };

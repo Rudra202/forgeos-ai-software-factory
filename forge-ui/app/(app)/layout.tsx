@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, type ReactNode } from 'react';
 
 import { AppShell } from '@/components/AppShell';
+import { GlobalModelSelector } from '@/components/GlobalModelSelector';
 import { LoadingState } from '@/components/ui';
 import { useAuth } from '@/features/auth/AuthProvider';
 
@@ -28,7 +29,7 @@ export default function ProtectedLayout({ children }: { children: ReactNode }) {
     );
   }
   return (
-    <AppShell user={user} onLogout={logout}>
+    <AppShell user={user} onLogout={logout} headerSlot={<GlobalModelSelector />}>
       {children}
     </AppShell>
   );

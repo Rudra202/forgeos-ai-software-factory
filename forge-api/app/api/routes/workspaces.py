@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Query, Response, status
 
 from app.models import Workspace
 from app.repositories import tenancy as repo
@@ -16,8 +18,10 @@ from app.schemas.tenancy import (
     WorkspaceOut,
     WorkspaceUpdate,
 )
+from app.schemas.team import ActivityPage, ActivitySource, MemberRoleUpdate
 from app.security.deps import DB, AppSettings, Client, CurrentUser
 from app.services import audit
+from app.services import team
 from app.services import tenancy as service
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -86,6 +90,27 @@ async def remove_member(
 ) -> Response:
     await service.remove_member(db, user, workspace_id, member_id, client.ip)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch("/{workspace_id}/members/{member_id}", response_model=MemberOut)
+async def change_member_role(workspace_id: uuid.UUID, member_id: uuid.UUID, body: MemberRoleUpdate, user: CurrentUser,
+                             db: DB, client: Client) -> MemberOut:
+    """Owner only. The workspace owner is never demoted and ownership is never granted here (409 / 422)."""
+    member, role = await team.change_role(db, user, workspace_id, member_id, body.role, client.ip)
+    return MemberOut(user_id=member.id, email=member.email, display_name=member.display_name, role=role)
+
+
+@router.get("/{workspace_id}/activity", response_model=ActivityPage)
+async def workspace_activity(
+    workspace_id: uuid.UUID, user: CurrentUser, db: DB,
+    limit: Annotated[int, Query(ge=1, le=team.MAX_LIMIT)] = 50,
+    cursor: Annotated[str | None, Query(max_length=200)] = None,
+    source: Annotated[list[ActivitySource] | None, Query()] = None,
+) -> ActivityPage:
+    """Any member: audit, workflow-run, engineering and App Builder activity of this workspace, newest first."""
+    page = await team.activity(db, user, workspace_id, limit=limit, cursor=cursor,
+                               sources=tuple(source) if source else None)
+    return ActivityPage.model_validate(page)
 
 
 @router.get("/{workspace_id}/projects", response_model=list[ProjectOut])

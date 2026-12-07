@@ -17,6 +17,9 @@ def test_agent_registry_listing(user_a) -> None:
     assert patcher["required_tools"] == ["proposal_store", "repo_snapshot"]
     sec = next(a for a in agents if a["key"] == "security_auditor")
     assert sec["name"] == "Security Auditor" and "security" in sec["capabilities"]
+    modes = {a["key"]: a["ai_mode"] for a in agents}
+    picked = (modes["security_auditor"], modes["patch_generator"], modes["task_understanding"], modes["tester"])
+    assert picked == ("model", "model", "model_reasoning", "runner")
 
 
 def test_workflow_registry_listing(user_a) -> None:

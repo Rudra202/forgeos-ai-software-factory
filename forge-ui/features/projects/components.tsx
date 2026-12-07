@@ -20,17 +20,17 @@ export function ProjectList({ projects }: { projects: Project[] }) {
     return <EmptyState title="No projects yet">Projects hold repositories, agents and workflow runs.</EmptyState>;
   }
   return (
-    <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+    <ul className="divide-y divide-line">
       {projects.map((p) => (
         <li key={p.id}>
-          <Link href={`/projects/${p.id}`} className="flex flex-wrap items-center justify-between gap-2 px-1 py-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/50">
+          <Link href={`/projects/${p.id}`} className="flex flex-wrap items-center justify-between gap-2 px-1 py-3 hover:bg-surface-muted">
             <div className="min-w-0">
               <p className="truncate font-medium">{p.name}</p>
-              {p.description && <p className="truncate text-sm text-zinc-500">{p.description}</p>}
+              {p.description && <p className="truncate text-sm text-fg-subtle">{p.description}</p>}
             </div>
             <div className="flex items-center gap-3">
               <StatusBadge status={p.status} />
-              <span className="text-xs text-zinc-500">Updated {formatDate(p.updated_at)}</span>
+              <span className="text-xs text-fg-subtle">Updated {formatDate(p.updated_at)}</span>
             </div>
           </Link>
         </li>
@@ -117,7 +117,7 @@ export function ProjectSettingsForm({ project, onSaved }: { project: Project; on
           >
             {project.status === 'active' ? 'Archive project' : 'Restore project'}
           </Button>
-          {message && <span className={`text-sm ${message.ok ? 'text-emerald-600' : 'text-red-600'}`}>{message.text}</span>}
+          {message && <span className={`text-sm ${message.ok ? 'text-success' : 'text-danger'}`}>{message.text}</span>}
         </div>
       </form>
     </Card>
@@ -137,9 +137,9 @@ export function DeleteProjectPanel({ project, onDeleted }: { project: Project; o
   }
 
   return (
-    <Card title={<span className="text-red-600">Danger zone</span>} className="border-red-200 dark:border-red-900">
+    <Card title={<span className="text-danger">Danger zone</span>} className="border-danger/30">
       <form onSubmit={onDelete} className="flex flex-col gap-3">
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        <p className="text-sm text-fg-muted">
           Deleting a project is permanent. Type <strong>{project.name}</strong> to confirm.
         </p>
         <Field id="confirm-delete" label="Project name" value={confirm} onChange={(e) => setConfirm(e.target.value)} error={error} autoComplete="off" />

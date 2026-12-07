@@ -230,7 +230,7 @@ async def _latest_completed_snapshot(db: AsyncSession, project_id: uuid.UUID) ->
 async def _queue(db: AsyncSession, user: User, access: TaskAccess, *, kind: str, workflow_key: str,
                  snapshot_id: uuid.UUID | None, plan_version: int | None, patch_version: int | None,
                  client_request_id: uuid.UUID | None, settings: Settings, ip: str | None,
-                 wake: Callable[[], None]) -> tuple[EngineeringJob, bool]:
+                 wake: Callable[[], None], selection: dict[str, Any] | None = None) -> tuple[EngineeringJob, bool]:
     task = access.task
     if client_request_id is not None:
         same = (await db.execute(select(EngineeringJob).where(EngineeringJob.task_id == task.id,
@@ -248,14 +248,16 @@ async def _queue(db: AsyncSession, user: User, access: TaskAccess, *, kind: str,
     await _check_workspace_capacity(db, access.project.workspace_id, settings)
     job = EngineeringJob(task_id=task.id, kind=kind, workflow_key=workflow_key, status="queued", task_version=task.version,
                          snapshot_id=snapshot_id, plan_version=plan_version, patch_version=patch_version,
-                         client_request_id=client_request_id, requested_by=user.id)
+                         client_request_id=client_request_id, requested_by=user.id,
+                         steps={"_selection": selection} if selection else {})
     db.add(job)
     await db.flush()
     await refresh_status(db, task)
     db.add(state.event(task.id, f"{kind}_requested", user.id, job_id=str(job.id), plan_version=plan_version,
                        patch_version=patch_version))
     audit.record(db, f"engineering.{kind}_request", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
-                 target_type="engineering_task", target_id=task.id, details={"job_id": str(job.id), "kind": kind})
+                 target_type="engineering_task", target_id=task.id,
+                 details={"job_id": str(job.id), "kind": kind, **({"selection": selection} if selection else {})})
     await db.commit()
     await db.refresh(job)
     wake()
@@ -264,7 +266,7 @@ async def _queue(db: AsyncSession, user: User, access: TaskAccess, *, kind: str,
 
 async def request_plan(db: AsyncSession, user: User, task_id: uuid.UUID, *, expected_version: int | None,
                        client_request_id: uuid.UUID | None, settings: Settings, ip: str | None,
-                       wake: Callable[[], None]) -> tuple[EngineeringJob, bool]:
+                       wake: Callable[[], None], selection: dict[str, Any] | None = None) -> tuple[EngineeringJob, bool]:
     access = await task_access(db, user, task_id, "editor", lock=True)
     _editable(access)
     if expected_version is not None and access.task.version != expected_version:
@@ -274,12 +276,12 @@ async def request_plan(db: AsyncSession, user: User, task_id: uuid.UUID, *, expe
         raise Conflict("No completed repository snapshot: link a repository and ingest a snapshot first")
     return await _queue(db, user, access, kind="plan", workflow_key="engineering_plan", snapshot_id=snapshot.id,
                         plan_version=None, patch_version=None, client_request_id=client_request_id, settings=settings,
-                        ip=ip, wake=wake)
+                        ip=ip, wake=wake, selection=selection)
 
 
 async def request_patch(db: AsyncSession, user: User, task_id: uuid.UUID, *, plan_version: int,
                         client_request_id: uuid.UUID | None, settings: Settings, ip: str | None,
-                        wake: Callable[[], None]) -> tuple[EngineeringJob, bool]:
+                        wake: Callable[[], None], selection: dict[str, Any] | None = None) -> tuple[EngineeringJob, bool]:
     access = await task_access(db, user, task_id, "editor", lock=True)
     _editable(access)
     if access.task.current_plan_version is None:
@@ -289,11 +291,12 @@ async def request_patch(db: AsyncSession, user: User, task_id: uuid.UUID, *, pla
     plan = await _plan_row(db, access.task.id, plan_version)
     return await _queue(db, user, access, kind="patch", workflow_key="engineering_patch", snapshot_id=plan.snapshot_id,
                         plan_version=plan_version, patch_version=None, client_request_id=client_request_id,
-                        settings=settings, ip=ip, wake=wake)
+                        settings=settings, ip=ip, wake=wake, selection=selection)
 
 
 async def request_review(db: AsyncSession, user: User, task_id: uuid.UUID, version: int, *, settings: Settings,
-                         ip: str | None, wake: Callable[[], None]) -> tuple[EngineeringJob, bool]:
+                         ip: str | None, wake: Callable[[], None],
+                         selection: dict[str, Any] | None = None) -> tuple[EngineeringJob, bool]:
     access = await task_access(db, user, task_id, "editor", lock=True)
     _editable(access)
     if access.task.current_patch_version != version:
@@ -301,11 +304,16 @@ async def request_review(db: AsyncSession, user: User, task_id: uuid.UUID, versi
     patch = await _patch_row(db, access.task.id, version)
     return await _queue(db, user, access, kind="review", workflow_key="engineering_review", snapshot_id=patch.snapshot_id,
                         plan_version=access.task.current_plan_version, patch_version=version, client_request_id=None,
-                        settings=settings, ip=ip, wake=wake)
+                        settings=settings, ip=ip, wake=wake, selection=selection)
 
 
 async def retry_job(db: AsyncSession, user: User, task_id: uuid.UUID, job_id: uuid.UUID, *, settings: Settings,
-                    ip: str | None, wake: Callable[[], None]) -> EngineeringJob:
+                    ip: str | None, wake: Callable[[], None],
+                    selection: dict[str, Any] | None = None) -> EngineeringJob:
+    """Re-queue the latest failed job. A job paused on a model failure (resumable ``_checkpoint`` taken at the
+    task's current version) resumes from its failed step, optionally with another provider: completed steps are
+    never re-run. Otherwise the checkpoint is dropped and the whole workflow runs again. ``selection`` replaces the
+    job's provider choice; None means the server default (the UI sends nothing when "Server default" is picked)."""
     access = await task_access(db, user, task_id, "editor", lock=True)
     _editable(access)
     job = (await db.execute(select(EngineeringJob).where(EngineeringJob.id == job_id, EngineeringJob.task_id == task_id)
@@ -325,13 +333,28 @@ async def retry_job(db: AsyncSession, user: User, task_id: uuid.UUID, job_id: uu
                        "change the task or request a new plan instead of retrying")
     await _rate_limit(db, user, REQUEST_ACTIONS, settings.engineering_max_requests_per_hour, "engineering requests")
     await _check_workspace_capacity(db, access.project.workspace_id, settings)
+    steps = dict(job.steps or {})
+    if selection:
+        steps["_selection"] = selection
+    else:
+        steps.pop("_selection", None)
+    checkpoint = steps.get("_checkpoint")
+    # A pause at the first step has nothing completed to keep: that retry is a plain re-run, and is reported as one.
+    resume = (isinstance(checkpoint, dict) and checkpoint.get("resumable") is True
+              and checkpoint.get("task_version") == access.task.version and bool(checkpoint.get("completed")))
+    if not resume:
+        steps.pop("_checkpoint", None)
+    job.steps = steps
     job.status, job.error, job.progress, job.stage = "queued", None, 0, None
     job.task_version, job.started_at, job.finished_at = access.task.version, None, None
     await db.flush()
     await refresh_status(db, access.task)
-    db.add(state.event(task_id, "job_retried", user.id, job_id=str(job.id), job_kind=job.kind))
+    resumed_from = checkpoint.get("failed_step") if resume else None
+    db.add(state.event(task_id, "job_retried", user.id, job_id=str(job.id), job_kind=job.kind, resumed_from=resumed_from,
+                       provider=(selection or {}).get("provider")))
     audit.record(db, "engineering.job_retry", actor_id=user.id, ip=ip, workspace_id=access.project.workspace_id,
-                 target_type="engineering_task", target_id=task_id, details={"job_id": str(job.id)})
+                 target_type="engineering_task", target_id=task_id,
+                 details={"job_id": str(job.id), "resumed_from": resumed_from, **({"selection": selection} if selection else {})})
     await db.commit()
     await db.refresh(job)
     wake()

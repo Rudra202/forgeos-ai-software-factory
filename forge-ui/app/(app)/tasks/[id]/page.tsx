@@ -4,6 +4,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 
 import { Breadcrumbs, Button, Card, EmptyState, ErrorState, LoadingState, RoleBadge, TextArea, formatDate } from '@/components/ui';
+import { ProviderPicker } from '@/features/ai/components';
 import { engineeringApi } from '@/features/engineering/api';
 import {
   ApprovalPanel,
@@ -23,6 +24,8 @@ import { ExecutionPanel } from '@/features/execution/components';
 import { projectsApi } from '@/features/projects/api';
 import { useApiData, useMutation } from '@/hooks/useApiData';
 import { useInterval } from '@/hooks/useInterval';
+import { isPausedJob } from '@/lib/aiProviders';
+import { selectionBlocker, useAiSelection } from '@/lib/aiSelection';
 import { actionErrorMessage } from '@/lib/api';
 import { TASK_TABS, isTaskTab, newRequestId, planBlockedReason, taskActions, taskPollInterval, type TaskTab } from '@/lib/engineering';
 
@@ -52,8 +55,26 @@ export default function TaskPage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [editPath, setEditPath] = useState<string | null>(null);
+  // Provider/model for plan, patch, review and resume; null = server default. Never holds a key.
+  // Shared with every other surface (localStorage, validated against /ai/providers); jobs keep the selection they ran with.
+  const ai = useAiSelection();
+  const { selection, setSelection, providers: aiProviders, status: aiStatus } = ai;
+  // A chosen model that is still loading (or failed to load) must not silently become the server default.
+  const aiBlocker = selectionBlocker(ai);
 
   async function act(fn: () => Promise<unknown>) {
+    setActionError(undefined);
+    const result = await run(fn);
+    if (!result.ok) setActionError(actionErrorMessage(result.error));
+    task.reload();
+  }
+
+  /** Model work (plan, patch, review, retry): refuses while the chosen model cannot be confirmed. */
+  async function aiAct(fn: () => Promise<unknown>) {
+    if (aiBlocker) {
+      setActionError(aiBlocker);
+      return;
+    }
     setActionError(undefined);
     const result = await run(fn);
     if (!result.ok) setActionError(actionErrorMessage(result.error));
@@ -84,7 +105,7 @@ export default function TaskPage() {
           <TaskStatusBadge status={t.status} />
           <RoleBadge role={t.role} />
         </div>
-        <p className="mt-2 text-xs text-zinc-500">
+        <p className="mt-2 text-xs text-fg-muted">
           Version {t.version} · created {formatDate(t.created_at)} · updated {formatDate(t.updated_at)}
           {t.current_plan_version && ` · plan v${t.current_plan_version}`}
           {t.current_patch_version && ` · patch v${t.current_patch_version}`}
@@ -94,20 +115,22 @@ export default function TaskPage() {
       <div className="flex flex-wrap gap-2">
         {actions.plan && (
           <Button variant={t.current_plan_version ? 'secondary' : 'primary'} pending={pending}
-            disabled={planBlockedReason(t) !== null}
-            title={planBlockedReason(t) ?? undefined}
-            onClick={() => void act(() => engineeringApi.requestPlan(t.id, { expected_version: t.version, client_request_id: newRequestId() }))}>
+            disabled={planBlockedReason(t) !== null || aiBlocker !== null}
+            title={planBlockedReason(t) ?? aiBlocker ?? undefined}
+            onClick={() => void aiAct(() => engineeringApi.requestPlan(t.id, { expected_version: t.version, client_request_id: newRequestId() }, selection))}>
             {t.current_plan_version ? 'Re-plan' : 'Generate plan'}
           </Button>
         )}
         {actions.patch && t.current_plan_version && (
           <Button variant={t.current_patch_version ? 'secondary' : 'primary'} pending={pending}
-            onClick={() => void act(() => engineeringApi.requestPatch(t.id, { plan_version: t.current_plan_version!, client_request_id: newRequestId() }))}>
+            disabled={aiBlocker !== null} title={aiBlocker ?? undefined}
+            onClick={() => void aiAct(() => engineeringApi.requestPatch(t.id, { plan_version: t.current_plan_version!, client_request_id: newRequestId() }, selection))}>
             {t.current_patch_version ? 'Regenerate patch' : 'Propose patch'}
           </Button>
         )}
         {actions.revise && t.current_patch_version && (
-          <Button variant="secondary" pending={pending} onClick={() => void act(() => engineeringApi.rerunReview(t.id, t.current_patch_version!))}>
+          <Button variant="secondary" pending={pending} disabled={aiBlocker !== null} title={aiBlocker ?? undefined}
+            onClick={() => void aiAct(() => engineeringApi.rerunReview(t.id, t.current_patch_version!, selection))}>
             Re-run review
           </Button>
         )}
@@ -117,11 +140,19 @@ export default function TaskPage() {
           </Button>
         )}
       </div>
+      {(actions.plan || actions.patch) && !(job && isPausedJob(job)) && (
+        <ProviderPicker value={selection} onChange={setSelection} providers={aiProviders} providersStatus={aiStatus} idPrefix="task-ai" />
+      )}
+      {aiBlocker && (actions.plan || actions.patch || actions.revise) && (
+        <p role="status" className="text-sm text-fg-muted">{aiBlocker}</p>
+      )}
       <SnapshotNotice task={t} />
-      {actionError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{actionError}</p>}
+      {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       {job && (
         <Card title="Workflow">
-          <JobStatus job={job} onRetry={actions.edit && job.status === 'failed' ? () => void act(() => engineeringApi.retryJob(t.id, job.id)) : undefined} />
+          <JobStatus job={job}
+            onRetry={actions.edit && job.status === 'failed' ? () => void aiAct(() => engineeringApi.retryJob(t.id, job.id, selection)) : undefined}
+            resumeControls={<ProviderPicker value={selection} onChange={setSelection} providers={aiProviders} providersStatus={aiStatus} idPrefix="resume-ai" />} />
         </Card>
       )}
 
@@ -131,7 +162,7 @@ export default function TaskPage() {
             <div role="tablist" aria-label="Task sections" className="mb-4 flex flex-wrap gap-1">
               {TASK_TABS.map((x) => (
                 <button key={x.key} type="button" role="tab" aria-selected={x.key === tab} onClick={() => go(x.key)}
-                  className={x.key === tab ? 'rounded-md bg-indigo-600 px-3 py-1 text-sm font-medium text-white' : 'rounded-md px-3 py-1 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'}>
+                  className={x.key === tab ? 'rounded-control bg-accent px-3 py-1 text-sm font-medium text-white' : 'rounded-control px-3 py-1 text-sm text-fg-muted hover:bg-surface-muted'}>
                   {x.label}
                 </button>
               ))}
@@ -185,7 +216,7 @@ export default function TaskPage() {
             {editing ? (
               <div className="flex flex-col gap-2">
                 <TextArea id="task-edit" label="Description" rows={10} value={draft} maxLength={10000} onChange={(e) => setDraft(e.target.value)} />
-                <p className="text-xs text-zinc-500">Saving outdates the current plan and patch and invalidates any decision.</p>
+                <p className="text-xs text-fg-muted">Saving outdates the current plan and patch and invalidates any decision.</p>
                 <div className="flex gap-2">
                   <Button pending={pending} disabled={!draft.trim()} onClick={() => void act(async () => { await engineeringApi.update(t.id, { description: draft, expected_version: t.version }); setEditing(false); })}>Save</Button>
                   <Button variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
@@ -205,12 +236,12 @@ export default function TaskPage() {
               <p className="text-sm">
                 <TaskStatusBadge status={t.decision.decision} /> plan v{t.decision.plan_version}, patch v{t.decision.patch_version} on {formatDate(t.decision.decided_at)}.
               </p>
-              {t.decision.comment && <p className="mt-1 break-words text-sm text-zinc-600 dark:text-zinc-400">“{t.decision.comment}”</p>}
-              <p className="mt-2 text-xs text-zinc-500">Recorded only; ForgeOS does not apply patches. Bound to digest <code className="break-all">{t.decision.patch_digest.slice(0, 16)}…</code></p>
+              {t.decision.comment && <p className="mt-1 break-words text-sm text-fg-muted">“{t.decision.comment}”</p>}
+              <p className="mt-2 text-xs text-fg-muted">Recorded only; ForgeOS does not apply patches. Bound to digest <code className="break-all">{t.decision.patch_digest.slice(0, 16)}…</code></p>
             </Card>
           )}
           {!(t.role === 'owner' || t.role === 'editor') && (
-            <Card title="Read-only"><p className="text-sm text-zinc-500">You have viewer access to this task.</p></Card>
+            <Card title="Read-only"><p className="text-sm text-fg-muted">You have viewer access to this task.</p></Card>
           )}
         </div>
       </div>

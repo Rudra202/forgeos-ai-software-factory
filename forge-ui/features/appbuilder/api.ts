@@ -2,6 +2,7 @@ import { API_BASE, ApiError, apiRequest, parseErrorDetail, type Project } from '
 import {
   filenameFromDisposition,
   type AppListItem,
+  type Approval,
   type AppState,
   type BuilderStatus,
   type EventsPage,
@@ -15,13 +16,13 @@ const app = (projectId: string) => `/projects/${encodeURIComponent(projectId)}/a
 export const appBuilderApi = {
   status: (signal?: AbortSignal) => apiRequest<BuilderStatus>('/app-builder/status', { signal }),
   list: (signal?: AbortSignal) => apiRequest<AppListItem[]>('/app-builder/apps', { signal }),
-  create: (body: { workspace_id: string; name: string; prompt: string }) =>
+  create: (body: { workspace_id: string; name: string; prompt: string; provider?: string; model?: string }) =>
     apiRequest<{ project: Project; version: VersionSummary }>('/app-builder/apps', { method: 'POST', body }),
   get: (projectId: string, signal?: AbortSignal) => apiRequest<AppState>(app(projectId), { signal }),
   version: (projectId: string, version: number, signal?: AbortSignal) =>
     apiRequest<VersionDetail>(`${app(projectId)}/versions/${version}`, { signal }),
   /** `from_version` builds on an earlier succeeded version; `base_version` must be the current version. */
-  requestChange: (projectId: string, body: { prompt: string; base_version: number | null; from_version?: number }) =>
+  requestChange: (projectId: string, body: { prompt: string; base_version: number | null; from_version?: number; provider?: string; model?: string }) =>
     apiRequest<VersionSummary>(`${app(projectId)}/versions`, { method: 'POST', body }),
   restore: (projectId: string, version: number, baseVersion: number) =>
     apiRequest<VersionSummary>(`${app(projectId)}/versions/${version}/restore`, {
@@ -33,6 +34,12 @@ export const appBuilderApi = {
       query: { after: String(after), limit: '200' },
       signal,
     }),
+  /** Re-run a failed/cancelled latest build as a NEW version, optionally with another provider/model. */
+  rebuild: (projectId: string, version: number, body: { provider?: string; model?: string }) =>
+    apiRequest<VersionSummary>(`${app(projectId)}/versions/${version}/rebuild`, { method: 'POST', body }),
+  /** Sign-off only: records the decision, never runs, previews or deploys the generated code. */
+  decide: (projectId: string, version: number, body: { decision: 'approved' | 'changes_requested'; note?: string; expected?: Approval['decision'] }) =>
+    apiRequest<Approval>(`${app(projectId)}/versions/${version}/approval`, { method: 'POST', body }),
   cancel: (projectId: string, version: number) =>
     apiRequest<VersionSummary>(`${app(projectId)}/versions/${version}/cancel`, { method: 'POST' }),
   preview: (projectId: string, signal?: AbortSignal) => apiRequest<PreviewOut | null>(`${app(projectId)}/preview`, { signal }),

@@ -64,7 +64,7 @@ export default function WorkflowPage() {
       <div className="grid min-w-0 gap-6 lg:grid-cols-3">
         <section aria-labelledby="pipeline" className="flex min-w-0 flex-col gap-3 lg:col-span-2">
           <SectionHeader id="pipeline" title="Pipeline" count={stats.steps} />
-          <p className="text-xs break-words text-zinc-500">
+          <p className="text-xs break-words text-fg-muted">
             Steps run strictly in this order: each starts when the previous one has finished. ForgeOS workflows have no parallel
             branches.
           </p>
@@ -90,7 +90,7 @@ export default function WorkflowPage() {
       <section aria-labelledby="workflow-runs" className="flex min-w-0 flex-col gap-3">
         <SectionHeader id="workflow-runs" title="Runs of this workflow" count={runs?.length} />
         {runs && (
-          <p className="text-xs break-words text-zinc-500">
+          <p className="text-xs break-words text-fg-muted">
             Among the {scanned} most recent {scanned === 1 ? 'run' : 'runs'} in your workspaces
             {Object.keys(counts).length > 0 &&
               `: ${Object.entries(counts)

@@ -177,6 +177,8 @@ export interface Agent {
   capabilities: string[];
   required_tools: string[];
   version: string;
+  /** How the agent uses the model gateway (absent on older APIs). */
+  ai_mode?: 'model' | 'model_reasoning' | 'runner';
 }
 
 export interface WorkflowStep {

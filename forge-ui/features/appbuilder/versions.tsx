@@ -50,23 +50,23 @@ export function VersionHistory({
         const canRestore = canEdit && v.status === 'succeeded' && current !== null && !isCurrent;
         return (
           <li key={v.version} className="relative flex gap-3 pb-4 pl-1 last:pb-0">
-            {i < ordered.length - 1 && <span aria-hidden className="absolute top-5 left-[13px] h-[calc(100%-1rem)] w-px bg-zinc-200 dark:bg-zinc-800" />}
+            {i < ordered.length - 1 && <span aria-hidden className="absolute top-5 left-[13px] h-[calc(100%-1rem)] w-px bg-line-strong" />}
             <span
               aria-hidden
               className={cx(
-                'relative z-10 mt-1.5 h-3 w-3 shrink-0 rounded-full ring-4 ring-white dark:ring-zinc-900',
-                isCurrent ? 'bg-emerald-500' : v.status === 'failed' ? 'bg-red-400' : v.status === 'succeeded' ? 'bg-zinc-400' : 'bg-indigo-400',
+                'relative z-10 mt-1.5 h-3 w-3 shrink-0 rounded-full ring-4 ring-surface',
+                isCurrent ? 'bg-success' : v.status === 'failed' ? 'bg-danger' : v.status === 'succeeded' ? 'bg-fg-subtle' : 'bg-accent',
               )}
             />
             <div
               className={cx(
                 'min-w-0 flex-1 rounded-lg border px-3 py-2 transition-colors',
-                isViewing ? 'border-indigo-300 bg-indigo-50/50 dark:border-indigo-800 dark:bg-indigo-950/30' : 'border-zinc-200/80 dark:border-zinc-800',
+                isViewing ? 'border-accent bg-accent-soft' : 'border-line',
               )}
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-semibold">v{v.version}</span>
-                <span className="text-xs text-zinc-500">
+                <span className="text-xs text-fg-subtle">
                   {kindLabel(v.kind)}
                   {v.source_version ? ` from v${v.source_version}` : ''}
                 </span>
@@ -76,12 +76,12 @@ export function VersionHistory({
                   <BuildStatusPill status={v.status} />
                 </span>
               </div>
-              <p className="mt-1 line-clamp-2 text-xs text-zinc-600 dark:text-zinc-400">{v.prompt}</p>
-              <p className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-zinc-400">
+              <p className="mt-1 line-clamp-2 text-xs text-fg-muted">{v.prompt}</p>
+              <p className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-fg-subtle">
                 <time dateTime={v.created_at} title={new Date(v.created_at).toLocaleString()}>
                   {timeAgo(v.created_at, now)}
                 </time>
-                {label && <span className={v.simulated ? 'text-amber-600 dark:text-amber-400' : ''}>{label}</span>}
+                {label && <span className={v.simulated ? 'text-warning' : ''}>{label}</span>}
                 {v.status === 'succeeded' && (
                   <span>
                     {v.changed_paths.length} changed{v.deleted_paths.length ? ` · ${v.deleted_paths.length} deleted` : ''}
@@ -89,7 +89,7 @@ export function VersionHistory({
                 )}
                 {v.finished_at && <span>{buildDuration(v)}</span>}
               </p>
-              {v.status === 'failed' && v.error && <p className="mt-1 text-xs text-red-700 dark:text-red-300">{v.error}</p>}
+              {v.status === 'failed' && v.error && <p className="mt-1 text-xs text-danger">{v.error}</p>}
               {(v.status === 'succeeded' && !isViewing) || canRestore ? (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {v.status === 'succeeded' && !isViewing && (
@@ -100,7 +100,7 @@ export function VersionHistory({
                   {canRestore &&
                     (confirming === v.version ? (
                       <span className="flex flex-wrap items-center gap-1.5 text-xs motion-safe:animate-fb-fade-in">
-                        <span className="text-zinc-600 dark:text-zinc-400">Create v{Math.max(...versions.map((x) => x.version)) + 1} with v{v.version}&apos;s files?</span>
+                        <span className="text-fg-muted">Create v{Math.max(...versions.map((x) => x.version)) + 1} with v{v.version}&apos;s files?</span>
                         <Btn
                           size="sm"
                           variant="primary"
@@ -141,19 +141,19 @@ export function CompareVersions({ versions }: { versions: VersionSummary[] }) {
   const ordered = [...versions].sort((a, b) => b.version - a.version);
   const [aNum, setA] = useState<number | null>(ordered[1]?.version ?? null);
   const [bNum, setB] = useState<number | null>(ordered[0]?.version ?? null);
-  if (ordered.length < 2) return <p className="text-xs text-zinc-500">Compare needs at least two versions.</p>;
+  if (ordered.length < 2) return <p className="text-xs text-fg-subtle">Compare needs at least two versions.</p>;
   const a = ordered.find((v) => v.version === aNum) ?? ordered[1]!;
   const b = ordered.find((v) => v.version === bNum) ?? ordered[0]!;
   const rows = compareVersions(a, b);
   const paths = changedPathsDiff(a, b);
   const select = (id: string, value: number, onChange: (n: number) => void, label: string) => (
-    <label htmlFor={id} className="flex items-center gap-1 text-xs text-zinc-500">
+    <label htmlFor={id} className="flex items-center gap-1 text-xs text-fg-subtle">
       <span className="sr-only">{label}</span>
       <select
         id={id}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className={cx('h-7 rounded-md border border-zinc-200 bg-white px-1.5 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100', FOCUS_RING)}
+        className={cx('h-7 rounded-md border border-line bg-surface px-1.5 text-xs text-fg', FOCUS_RING)}
       >
         {ordered.map((v) => (
           <option key={v.version} value={v.version}>
@@ -167,7 +167,7 @@ export function CompareVersions({ versions }: { versions: VersionSummary[] }) {
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         {select('cmp-a', a.version, setA, 'First version')}
-        <span className="text-xs text-zinc-400">vs</span>
+        <span className="text-xs text-fg-subtle">vs</span>
         {select('cmp-b', b.version, setB, 'Second version')}
       </div>
       <table className="w-full table-fixed text-xs">
@@ -175,7 +175,7 @@ export function CompareVersions({ versions }: { versions: VersionSummary[] }) {
           Metadata of v{a.version} and v{b.version}
         </caption>
         <thead>
-          <tr className="text-left text-zinc-400">
+          <tr className="text-left text-fg-subtle">
             <th scope="col" className="w-1/3 py-1 font-medium">
               Field
             </th>
@@ -187,10 +187,10 @@ export function CompareVersions({ versions }: { versions: VersionSummary[] }) {
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+        <tbody className="divide-y divide-line">
           {rows.map((r) => (
-            <tr key={r.label} className={r.differs ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-500'}>
-              <th scope="row" className="py-1 pr-2 text-left font-normal text-zinc-500">
+            <tr key={r.label} className={r.differs ? 'text-fg' : 'text-fg-subtle'}>
+              <th scope="row" className="py-1 pr-2 text-left font-normal text-fg-subtle">
                 {r.label}
               </th>
               <td className={cx('py-1 pr-2 break-words', r.differs && 'font-medium')}>{r.a}</td>
@@ -207,9 +207,9 @@ export function CompareVersions({ versions }: { versions: VersionSummary[] }) {
             [`Only v${b.version} touched`, paths.onlyB],
           ].map(([title, list]) => (
             <div key={title as string}>
-              <p className="mb-0.5 font-medium text-zinc-500">{title as string}</p>
-              <ul className="font-mono text-zinc-600 dark:text-zinc-400">
-                {(list as string[]).length === 0 ? <li className="text-zinc-400">—</li> : (list as string[]).map((p) => <li key={p} className="truncate" title={p}>{p}</li>)}
+              <p className="mb-0.5 font-medium text-fg-subtle">{title as string}</p>
+              <ul className="font-mono text-fg-muted">
+                {(list as string[]).length === 0 ? <li className="text-fg-subtle">—</li> : (list as string[]).map((p) => <li key={p} className="truncate" title={p}>{p}</li>)}
               </ul>
             </div>
           ))}

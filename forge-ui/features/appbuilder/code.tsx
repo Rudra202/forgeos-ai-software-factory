@@ -68,7 +68,7 @@ export function FileExplorer({
   };
 
   if (paths.length === 0) {
-    return <p className="px-3 py-4 text-xs text-zinc-500">{q ? 'No files match.' : 'No files in this version.'}</p>;
+    return <p className="px-3 py-4 text-xs text-fg-subtle">{q ? 'No files match.' : 'No files in this version.'}</p>;
   }
 
   return (
@@ -85,10 +85,10 @@ export function FileExplorer({
                 aria-expanded={open}
                 onClick={() => toggle(row.path)}
                 style={pad}
-                className={cx('flex h-7 w-full items-center gap-1 pr-2 text-left text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70', FOCUS_RING)}
+                className={cx('flex h-7 w-full items-center gap-1 pr-2 text-left text-fg-muted transition-colors hover:bg-surface-muted', FOCUS_RING)}
               >
-                <Icon.ChevronRight className={cx('h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-150', open && 'rotate-90')} />
-                {open ? <Icon.FolderOpen className="h-4 w-4 shrink-0 text-indigo-400" /> : <Icon.Folder className="h-4 w-4 shrink-0 text-indigo-400" />}
+                <Icon.ChevronRight className={cx('h-3.5 w-3.5 shrink-0 text-fg-subtle transition-transform duration-150', open && 'rotate-90')} />
+                {open ? <Icon.FolderOpen className="h-4 w-4 shrink-0 text-accent" /> : <Icon.Folder className="h-4 w-4 shrink-0 text-accent" />}
                 <span className="truncate">{row.name}</span>
               </button>
             </li>
@@ -109,17 +109,17 @@ export function FileExplorer({
                 'group relative flex h-7 w-full items-center gap-1.5 pr-2 text-left transition-colors duration-150',
                 FOCUS_RING,
                 isSel
-                  ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-950/70 dark:text-indigo-100'
-                  : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70',
+                  ? 'bg-accent-soft text-accent-soft-fg'
+                  : 'text-fg-muted hover:bg-surface-muted',
               )}
             >
-              {isSel && <span aria-hidden className="absolute inset-y-1 left-0 w-0.5 rounded-full bg-indigo-500 motion-safe:animate-fb-fade-in" />}
+              {isSel && <span aria-hidden className="absolute inset-y-1 left-0 w-0.5 rounded-full bg-accent motion-safe:animate-fb-fade-in" />}
               <FileGlyph kind={fileKind(row.path)} />
               <span className="min-w-0 flex-1 truncate">{row.name}</span>
               {mark && (
                 <span
                   title={mark === 'A' ? 'Added in this version' : 'Changed in this version'}
-                  className={cx('font-mono text-[10px] font-bold', mark === 'A' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}
+                  className={cx('font-mono text-[10px] font-bold', mark === 'A' ? 'text-success' : 'text-warning')}
                 >
                   {mark}
                   <span className="sr-only">{mark === 'A' ? ' (added in this version)' : ' (changed in this version)'}</span>
@@ -133,7 +133,7 @@ export function FileExplorer({
   );
 }
 
-// ---- Code viewer ---------------------------------------------------------------------------------
+// ---- Code viewer (intentionally a fixed dark code surface with a syntax palette) ---------------------------------------------------------------------------------
 
 const TOKEN_CLASS: Record<TokenType, string> = {
   comment: 'text-zinc-500 italic',
@@ -212,18 +212,18 @@ export function FileHeader({
   const parts = file.path.split('/');
   const lines = file.content.split('\n').length;
   return (
-    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200/80 px-3 py-1.5 dark:border-zinc-800">
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-1.5">
       <FileGlyph kind={fileKind(file.path)} />
-      <nav aria-label="File path" className="flex min-w-0 items-center gap-1 font-mono text-xs text-zinc-500">
+      <nav aria-label="File path" className="flex min-w-0 items-center gap-1 font-mono text-xs text-fg-subtle">
         {parts.map((p, i) => (
-          <span key={i} className={cx('truncate', i === parts.length - 1 && 'font-semibold text-zinc-900 dark:text-zinc-100')}>
-            {i > 0 && <span aria-hidden className="mr-1 text-zinc-300 dark:text-zinc-600">/</span>}
+          <span key={i} className={cx('truncate', i === parts.length - 1 && 'font-semibold text-fg')}>
+            {i > 0 && <span aria-hidden className="mr-1 text-fg-subtle">/</span>}
             {p}
           </span>
         ))}
       </nav>
       {changed && <Pill tone="amber">changed</Pill>}
-      <span className="ml-auto flex items-center gap-2 text-[11px] text-zinc-400">
+      <span className="ml-auto flex items-center gap-2 text-[11px] text-fg-subtle">
         <span className="hidden sm:inline">{FILE_KIND_LABEL[fileKind(file.path)]}</span>
         <span>{lines} lines</span>
         <span>{formatBytes(file.size)}</span>

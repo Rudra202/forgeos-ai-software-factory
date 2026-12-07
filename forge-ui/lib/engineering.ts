@@ -1,3 +1,5 @@
+import type { JobCheckpoint, ProviderSelection } from '@/lib/aiProviders';
+
 /**
  * Types mirroring forge-api's engineering schemas, plus pure presentation helpers (unit-tested).
  * Proposals are never applied by ForgeOS; repository-derived text is always rendered as plain text.
@@ -26,10 +28,14 @@ export interface Job {
   error: string | null;
   plan_version: number | null;
   patch_version: number | null;
-  steps: Record<string, { title: string; status: string; summary?: string; error?: string | null; simulated?: boolean }>;
+  steps: Record<string, { title: string; status: string; summary?: string; error?: string | null; simulated?: boolean; reasoning?: StepReasoning }>;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /** Provider/model chosen for this job; null = server default. */
+  selection?: ProviderSelection | null;
+  /** Set when the job paused on a model failure (status 'failed', stage 'awaiting_provider'). */
+  checkpoint?: JobCheckpoint | null;
 }
 
 export interface ApprovalRecord {
@@ -460,4 +466,18 @@ export type TaskTab = (typeof TASK_TABS)[number]['key'];
 
 export function isTaskTab(value: string | null): value is TaskTab {
   return TASK_TABS.some((t) => t.key === value);
+}
+
+/** Bounded AI reasoning trace persisted per engineering step (model output is untrusted text). */
+export interface StepReasoning {
+  status?: string;
+  trace_id?: string;
+  provider?: string;
+  model?: string;
+  simulated?: boolean;
+  duration_ms?: number;
+  error_kind?: string | null;
+  error?: string;
+  output?: string;
+  usage?: Record<string, number>;
 }

@@ -18,6 +18,7 @@ from collections import Counter, defaultdict, deque
 from typing import Any, ClassVar
 
 from forge_control.agents.base import Agent, AgentSpec
+from forge_control.agents.reasoning import with_reasoning
 from forge_control.contracts import ExecutionContext, StepInputs, StepResult, StepStatus
 from forge_control.intelligence.access import BoundedSnapshotAccess, RepoSnapshotTool
 from forge_control.intelligence.analyzers.facts import Facts, compute_facts, important_files, is_test_path
@@ -64,7 +65,9 @@ class IntelligenceAgent(Agent):
         cap = max(1, min(int(inputs.params.get("max_findings", DEFAULT_MAX_FINDINGS)), 1000))
         data = {"agent": self.spec.key, "findings": [f.to_dict() for f in findings[:cap]],
                 "truncated_findings": max(0, len(findings) - cap), **extra}
-        return StepResult(status=StepStatus.SUCCEEDED, summary=f"{self.spec.name}: {len(findings)} finding(s)", data=data)
+        result = StepResult(status=StepStatus.SUCCEEDED, summary=f"{self.spec.name}: {len(findings)} finding(s)", data=data)
+        # Optional model reasoning over the findings (params["use_llm"]); the evidence-backed findings are kept.
+        return with_reasoning(ctx, inputs, self.spec, result)
 
 
 def _coverage_notes(facts: Facts, access: BoundedSnapshotAccess) -> list[Finding]:

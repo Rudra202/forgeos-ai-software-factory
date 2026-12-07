@@ -38,6 +38,13 @@ vi.mock('@/hooks/useApiData', () => ({
   },
   useMutation: () => ({ pending: false, run: vi.fn() }),
 }));
+vi.mock('@/lib/aiSelection', () => ({
+  useAiSelection: () => ({ selection: null, setSelection: vi.fn(), providers: null, status: 'loading', refresh: vi.fn(), unconfirmed: false }),
+  selectionBlocker: () => null,
+}));
+vi.mock('@/features/ai/components', () => ({
+  ProviderPicker: ({ idPrefix }: { idPrefix?: string }) => <div data-provider-picker={idPrefix} />,
+}));
 vi.mock('@/features/workspaces/api', () => ({
   workspacesApi: { list: () => [{ id: 'w', name: 'Team', description: '', owner_id: 'u', role: 'editor', project_count: 1, created_at: '', updated_at: '' }] },
 }));
@@ -111,7 +118,8 @@ describe('builder workspace', () => {
     expect(out).toContain('aria-label="Explorer"');
     expect(out).toContain('aria-label="Generated files"');
     expect(out).toContain('Source of app/page.tsx');
-    expect(out).toContain('Diff vs v1');
+    expect(out).toContain('Changes vs v1');
+    expect(out).toContain('Generated code');
     expect(out).toContain('role="tablist"');
     expect(out).toContain('Download ZIP');
     expect(out).toContain('href="/builder"');
@@ -122,10 +130,15 @@ describe('builder workspace', () => {
   it('is responsive: one panel at a time below lg, three columns above', () => {
     const out = html(<BuilderWorkspace projectId="p1" />);
     expect(out).toMatch(/class="[^"]*lg:hidden[^"]*"[^>]*>\s*<div role="tablist" aria-label="Workspace panels"/);
-    expect(out).toContain('lg:grid-cols-[15rem_minmax(0,1fr)_22rem]');
+    // One connected workbench: explorer | editor | assistant, widths from CSS variables (explorer toggle, resizable side).
+    expect(out).toContain('xl:grid-cols-[var(--ab-explorer)_minmax(0,1fr)_var(--ab-side)]');
+    expect(out).toContain('lg:grid-cols-[min(var(--ab-explorer),13rem)_minmax(0,1fr)_min(var(--ab-side),22rem)]');
+    expect(out).toContain('--ab-explorer:15rem');
+    expect(out).toContain('--ab-side:26rem');
+    expect(out).toContain('role="separator" aria-orientation="vertical" aria-label="Resize the assistant panel"');
     // Explorer and assistant are hidden on small screens until chosen; the code panel is shown.
-    expect(out).toMatch(/aria-label="Explorer" class="[^"]*hidden lg:flex/);
-    expect(out).toMatch(/aria-label="Agent" class="[^"]*hidden lg:flex/);
+    expect(out).toMatch(/aria-label="Explorer" class="[^"]*hidden[^"]*lg:flex/);
+    expect(out).toMatch(/aria-label="Assistant" class="[^"]*hidden lg:flex/);
     expect(out).not.toMatch(/aria-label="Editor" class="[^"]*hidden lg:flex/);
   });
 
@@ -143,6 +156,64 @@ describe('builder workspace', () => {
     expect(out).not.toContain('Cancel build');
     expect(out).toContain('viewer role');
     expect(out).not.toContain('Restore…');
+  });
+
+  it('shows the real provider and model for a free OpenAI-compatible provider', () => {
+    fixtures.status = { ...status, mode: 'ai', provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct:free', requested_provider: 'openrouter', configuration_message: null };
+    const out = html(<BuilderWorkspace projectId="p1" />);
+    expect(out).toContain('AI · openrouter / meta-llama/llama-3.3-70b-instruct:free');
+    expect(out).not.toContain('DEMO · not AI');
+    expect(out).not.toContain('billed');
+  });
+
+  it('offers user-controlled approval of the shown version, pending by default', () => {
+    const out = html(<BuilderWorkspace projectId="p1" />);
+    expect(out).toContain('aria-label="Review decision for v2"');
+    expect(out).toContain('Awaiting review');
+    expect(out).toContain('Request changes');
+    expect(out).toContain('Approve');
+    expect(out).toContain('Demo template output, not AI.');
+  });
+
+  it('shows a recorded approval and flags error findings before approval', () => {
+    fixtures.version = { ...detail, approval: { version: 2, decision: 'approved', note: 'LGTM', by: 'Alice', at: '2026-12-07T10:01:00Z' } };
+    let out = html(<BuilderWorkspace projectId="p1" />);
+    expect(out).toContain('Approved');
+    expect(out).toContain('by Alice');
+    expect(out).toContain('LGTM');
+    fixtures.version = { ...detail, review: [{ id: 'V1', severity: 'error', path: 'app/page.tsx', message: 'XSS', source: 'review' }] };
+    out = html(<BuilderWorkspace projectId="p1" />);
+    expect(out).toContain('1 error finding');
+    expect(out).toContain('check the Review tab first.');
+  });
+
+  it('shows the approval state to viewers without decision controls', () => {
+    fixtures.app = app({ project: project('viewer') as AppState['project'] });
+    const out = html(<BuilderWorkspace projectId="p1" />);
+    expect(out).toContain('Awaiting review');
+    expect(out).not.toContain('Request changes');
+  });
+
+  it('offers a provider picker on the change form, and rebuild with another provider for a failed latest build', () => {
+    fixtures.app = app({ versions: [v({ version: 3, status: 'failed', provider: 'groq', model: 'openai/gpt-oss-20b', simulated: false, error: 'AI provider error (rate_limit): limit.' }), ...app().versions] });
+    const out = html(<BuilderWorkspace projectId="p1" />);
+    expect(out).not.toContain('data-provider-picker="ab-change-ai"'); // one global selector, not a dropdown per form
+    expect(out).toContain('change it in the header');
+    expect(out).toContain('aria-label="Rebuild v3"');
+    expect(out).toContain('data-provider-picker="ab-rebuild-ai"');
+    expect(out).toContain('with groq / openai/gpt-oss-20b');
+    // The full error is stated once (rebuild bar); chat shows the headline only.
+    expect(out.split('AI provider error (rate_limit)').length - 1).toBeLessThanOrEqual(2);
+    expect(out).toContain('AI provider error (rate_limit)');
+  });
+
+  it('does not offer rebuild to viewers, while a build runs, or when the latest build succeeded', () => {
+    expect(html(<BuilderWorkspace projectId="p1" />)).not.toContain('Rebuild v');
+    const failed = v({ version: 3, status: 'failed' });
+    fixtures.app = app({ project: project('viewer') as AppState['project'], versions: [failed, ...app().versions] });
+    expect(html(<BuilderWorkspace projectId="p1" />)).not.toContain('Rebuild v');
+    fixtures.app = app({ active_version: 4, versions: [v({ version: 4, status: 'running', finished_at: null }), failed, ...app().versions] });
+    expect(html(<BuilderWorkspace projectId="p1" />)).not.toContain('Rebuild v');
   });
 
   it('marks archived projects read-only', () => {

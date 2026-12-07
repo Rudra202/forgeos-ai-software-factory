@@ -28,6 +28,6 @@ ForgeOS is a working proof of concept with strong isolation, integrity and hones
 | Engineering workflow (plan → patch → review → approval) | ~75% |
 | Patch application and rollback (working copy) | ~80% |
 | Sandboxed execution | ~25% (architecture, policy and orchestration only; runtime BLOCKED) |
-| Code generation quality | ~20% (no real model used) |
+| Code generation quality | ~20% (real Groq generation verified on small tasks on 2026-12-07; one `invalid_output` seen on 2026-12-08; see TESTING_REPORT.md) |
 | Production operations | ~30% |
 | **Overall toward a controlled software factory** | **~60%** |

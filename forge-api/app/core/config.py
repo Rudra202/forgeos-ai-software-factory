@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,6 +31,11 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"}
 
 def _is_local_host(host: str) -> bool:
     return host in _LOCAL_HOSTS or host.endswith(".localhost")
+
+
+LLM_PROVIDERS = ("mock", "anthropic", "groq", "openrouter")
+#: Providers users can pick per request (the forge-control ProviderPool); FORGE_AI_ENABLED_PROVIDERS picks the active ones.
+SELECTABLE_PROVIDERS = ("groq", "gemini", "openrouter")
 
 
 class Settings(BaseSettings):
@@ -77,6 +82,18 @@ class Settings(BaseSettings):
     #: Bounded SDK retries (0-5) and the cap on output tokens per request; every request also has a timeout.
     llm_max_retries: int = 2
     llm_max_output_tokens: int = 16_000
+    #: Per-provider keys for user-selectable free-tier providers (never logged or returned). FORGE_LLM_API_KEY still
+    #: serves as the Groq key when FORGE_LLM_PROVIDER=groq and FORGE_GROQ_API_KEY is unset.
+    groq_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
+    #: Gemini is free only on a Google project WITHOUT billing, which no API can verify: the operator must attest it.
+    #: While false, Gemini can be listed and connection-tested but never called.
+    gemini_free_tier_attested: bool = False
+    #: Which selectable providers are active (FORGE_AI_ENABLED_PROVIDERS, JSON list). Others are hidden from
+    #: GET /ai/providers, refused with 422 when selected, and get no credentials even if a key is set. Their adapters
+    #: stay in forge-control for reactivation (e.g. '["groq","openrouter"]').
+    ai_enabled_providers: tuple[str, ...] = ("groq",)
 
     #: rules (default, deterministic) | mock | jev (adapter + rule fallback)
     decision_engine: str = "rules"
@@ -274,8 +291,8 @@ class Settings(BaseSettings):
     @classmethod
     def _llm_provider(cls, value: str) -> str:
         value = (value or "mock").strip().lower()
-        if value not in ("mock", "anthropic"):
-            raise ValueError("must be 'mock' or 'anthropic'")
+        if value not in LLM_PROVIDERS:
+            raise ValueError("must be one of: " + ", ".join(LLM_PROVIDERS))
         return value
 
     @field_validator("llm_model")
@@ -284,9 +301,34 @@ class Settings(BaseSettings):
         if value is None or not value.strip():
             return None
         value = value.strip()
-        if len(value) > 100 or not all(c.isalnum() or c in "-._:@" for c in value):
-            raise ValueError("must be a model ID such as 'claude-opus-5-5' (letters, digits, - . _ : @; max 100)")
+        if len(value) > 100 or not all(c.isalnum() or c in "-._:@/" for c in value) or ".." in value:
+            raise ValueError("must be a model ID such as 'claude-opus-5-5' (letters, digits, - . _ : @ /; max 100)")
         return value
+
+    @model_validator(mode="after")
+    def _llm_free_only(self) -> Settings:
+        # Free-tier presets must never reach a paid model (same check forge-control applies when building the provider).
+        if self.llm_provider in ("groq", "openrouter") and self.llm_model:
+            from forge_control.providers.openai_compat import check_free_model
+
+            check_free_model(self.llm_provider, self.llm_model)  # PaidModelBlocked is a ValueError
+        return self
+
+    @field_validator("ai_enabled_providers")
+    @classmethod
+    def _known_selectable_providers(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        cleaned = tuple(dict.fromkeys(v.strip().lower() for v in value if v.strip()))
+        unknown = [v for v in cleaned if v not in SELECTABLE_PROVIDERS]
+        if unknown:
+            raise ValueError("unknown provider(s): " + ", ".join(unknown) + "; allowed: " + ", ".join(SELECTABLE_PROVIDERS))
+        return cleaned
+
+    @model_validator(mode="after")
+    def _default_provider_enabled(self) -> Settings:
+        # The server default must not quietly route work to a provider that is switched off.
+        if self.llm_provider in SELECTABLE_PROVIDERS and self.llm_provider not in self.ai_enabled_providers:
+            raise ValueError(f"FORGE_LLM_PROVIDER={self.llm_provider} is not in FORGE_AI_ENABLED_PROVIDERS")
+        return self
 
     @field_validator("llm_max_retries")
     @classmethod
@@ -360,6 +402,17 @@ class Settings(BaseSettings):
         if self.max_running_runs_per_workspace:
             return min(self.max_running_runs_per_workspace, self.run_workers)
         return max(1, self.run_workers - 1)
+
+    def provider_credentials(self) -> dict[str, str | None]:
+        """Key per selectable provider (values are secrets: pass straight to the provider pool, never log them)."""
+        def raw(value: SecretStr | None) -> str | None:
+            return value.get_secret_value() if value is not None and value.get_secret_value().strip() else None
+
+        groq = raw(self.groq_api_key) or (raw(self.llm_api_key) if self.llm_provider == "groq" else None)
+        openrouter = raw(self.openrouter_api_key) or (raw(self.llm_api_key) if self.llm_provider == "openrouter" else None)
+        keys = {"groq": groq, "gemini": raw(self.gemini_api_key), "openrouter": openrouter}
+        # A disabled provider never receives its key, so nothing downstream can call it.
+        return {k: (v if k in self.ai_enabled_providers else None) for k, v in keys.items()}
 
     def production_problems(self) -> list[str]:
         """Why these settings are unsafe for ``env=production`` (empty list = OK). Never includes secret values."""

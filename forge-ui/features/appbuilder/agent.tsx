@@ -29,44 +29,44 @@ const STATE_TEXT: Record<StepState, string> = {
 };
 
 function StepMarker({ state }: { state: StepState }) {
-  const base = 'relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ring-4 ring-white transition-colors duration-300 dark:ring-zinc-900';
+  const base = 'relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ring-4 ring-surface transition-colors duration-300';
   if (state === 'done') {
     return (
-      <span className={cx(base, 'bg-emerald-500 text-white motion-safe:animate-fb-fade-in')}>
+      <span className={cx(base, 'bg-success text-white motion-safe:animate-fb-fade-in')}>
         <Icon.Check className="h-3.5 w-3.5" />
       </span>
     );
   }
   if (state === 'active') {
     return (
-      <span className={cx(base, 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950')}>
-        <span aria-hidden className="absolute inset-0 rounded-full bg-indigo-400/40 motion-safe:animate-fb-ping-soft" />
-        <span aria-hidden className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-500 border-r-transparent motion-reduce:animate-none" />
+      <span className={cx(base, 'bg-accent-soft text-accent')}>
+        <span aria-hidden className="absolute inset-0 rounded-full bg-accent motion-safe:animate-fb-ping-soft" />
+        <span aria-hidden className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-r-transparent motion-reduce:animate-none" />
       </span>
     );
   }
   if (state === 'failed') {
     return (
-      <span className={cx(base, 'bg-red-500 text-white')}>
+      <span className={cx(base, 'bg-danger text-white')}>
         <Icon.X className="h-3.5 w-3.5" />
       </span>
     );
   }
   if (state === 'not_reviewed') {
     return (
-      <span className={cx(base, 'bg-amber-400 text-white dark:bg-amber-500')}>
+      <span className={cx(base, 'bg-warning text-white')}>
         <Icon.Alert className="h-3 w-3" />
       </span>
     );
   }
   if (state === 'skipped' || state === 'stopped') {
     return (
-      <span className={cx(base, 'border border-dashed border-zinc-300 bg-white text-zinc-400 dark:border-zinc-600 dark:bg-zinc-900')}>
+      <span className={cx(base, 'border border-dashed border-line-strong bg-surface text-fg-subtle')}>
         <Icon.Minus className="h-3 w-3" />
       </span>
     );
   }
-  return <span className={cx(base, 'border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900')} />;
+  return <span className={cx(base, 'border border-line bg-surface')} />;
 }
 
 export function StageTimeline({ steps }: { steps: StageStep[] }) {
@@ -81,7 +81,7 @@ export function StageTimeline({ steps }: { steps: StageStep[] }) {
                 aria-hidden
                 className={cx(
                   'absolute top-6 left-3 -ml-px h-[calc(100%-1.5rem)] w-0.5 transition-colors duration-500',
-                  s.state === 'done' ? 'bg-emerald-400/70' : 'bg-zinc-200 dark:bg-zinc-700',
+                  s.state === 'done' ? 'bg-success' : 'bg-line-strong',
                 )}
               />
             )}
@@ -91,22 +91,22 @@ export function StageTimeline({ steps }: { steps: StageStep[] }) {
                 <span
                   className={cx(
                     'font-medium',
-                    s.state === 'pending' || s.state === 'skipped' ? 'text-zinc-400 dark:text-zinc-500' : 'text-zinc-900 dark:text-zinc-100',
-                    s.state === 'active' && 'text-indigo-700 dark:text-indigo-300',
-                    s.state === 'failed' && 'text-red-700 dark:text-red-300',
+                    s.state === 'pending' || s.state === 'skipped' ? 'text-fg-subtle' : 'text-fg',
+                    s.state === 'active' && 'text-accent',
+                    s.state === 'failed' && 'text-danger',
                   )}
                 >
                   {s.label}
                 </span>
-                <span className={cx('text-[11px]', s.state === 'not_reviewed' ? 'font-medium text-amber-600 dark:text-amber-400' : 'text-zinc-400')}>{STATE_TEXT[s.state]}</span>
+                <span className={cx('text-[11px]', s.state === 'not_reviewed' ? 'font-medium text-warning' : 'text-fg-subtle')}>{STATE_TEXT[s.state]}</span>
                 {(s.endedAt ?? s.startedAt) && (
-                  <time dateTime={(s.endedAt ?? s.startedAt)!} className="ml-auto font-mono text-[11px] text-zinc-400">
+                  <time dateTime={(s.endedAt ?? s.startedAt)!} className="ml-auto font-mono text-[11px] text-fg-subtle">
                     {formatTime(s.endedAt ?? s.startedAt)}
                   </time>
                 )}
               </p>
               {s.message && s.state !== 'pending' && (
-                <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500 dark:text-zinc-400">{s.message}</p>
+                <p className="mt-0.5 line-clamp-2 text-xs text-fg-subtle">{s.message}</p>
               )}
             </div>
           </li>
@@ -135,7 +135,7 @@ export function EventFeed({ events, live }: { events: BuildEvent[]; live: boolea
     if (el && stick && live) el.scrollTop = el.scrollHeight;
   }, [events.length, stick, live]);
   if (events.length === 0) {
-    return <p className="px-1 py-3 text-xs text-zinc-500">{live ? 'Waiting for the first activity from the agent…' : 'No activity was recorded for this version.'}</p>;
+    return <p className="px-1 py-3 text-xs text-fg-subtle">{live ? 'Waiting for the first activity from the agent…' : 'No activity was recorded for this version.'}</p>;
   }
   return (
     <ol
@@ -157,19 +157,19 @@ export function EventFeed({ events, live }: { events: BuildEvent[]; live: boolea
             key={e.seq}
             className={cx(
               'flex items-start gap-2 rounded-md px-1.5 py-1 text-xs motion-safe:animate-fb-slide-up',
-              e.level === 'error' && 'bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-200',
-              e.level === 'warning' && 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200',
-              e.level === 'info' && 'text-zinc-700 dark:text-zinc-300',
+              e.level === 'error' && 'bg-danger-soft text-danger',
+              e.level === 'warning' && 'bg-warning-soft text-warning',
+              e.level === 'info' && 'text-fg-muted',
             )}
           >
             <Glyph className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-70" />
             <span className="min-w-0 flex-1 break-words">
-              <span className="mr-1 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">{stageLabel(e.stage) || e.stage}</span>
+              <span className="mr-1 text-[10px] font-semibold tracking-wide text-fg-subtle uppercase">{stageLabel(e.stage) || e.stage}</span>
               {e.message}
-              {path && <span className="ml-1 font-mono text-[11px] text-zinc-500">{path}</span>}
-              {e.simulated && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">DEMO</span>}
+              {path && <span className="ml-1 font-mono text-[11px] text-fg-subtle">{path}</span>}
+              {e.simulated && <span className="ml-1 rounded bg-warning-soft px-1 text-[10px] font-semibold text-warning">DEMO</span>}
             </span>
-            <time dateTime={e.created_at} className="shrink-0 font-mono text-[10px] text-zinc-400">
+            <time dateTime={e.created_at} className="shrink-0 font-mono text-[10px] text-fg-subtle">
               {formatTime(e.created_at)}
             </time>
           </li>
@@ -205,10 +205,10 @@ export function AgentActivity({
   const duration = buildDuration(version, now);
   return (
     <div className="flex flex-col gap-4 p-3">
-      <div className="flex flex-col gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-950/40">
+      <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface-muted p-3">
         <div className="flex flex-wrap items-center gap-2">
           {active && <LiveDot />}
-          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100" aria-live="polite">
+          <p className="text-sm font-semibold text-fg" aria-live="polite">
             {tl.headline}
           </p>
           <span className="ml-auto flex items-center gap-1.5">
@@ -221,7 +221,7 @@ export function AgentActivity({
           label={`Build progress for version ${version.version}`}
           tone={version.status === 'failed' ? 'red' : version.status === 'cancelled' ? 'zinc' : version.status === 'succeeded' ? 'green' : 'indigo'}
         />
-        <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+        <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-subtle">
           {tl.percent !== null && <span>{tl.percent}%</span>}
           {duration && (
             <span className="inline-flex items-center gap-1">
@@ -234,10 +234,10 @@ export function AgentActivity({
               {version.model_calls} model call{version.model_calls === 1 ? '' : 's'}
             </span>
           )}
-          {version.simulated && <span className="font-medium text-amber-700 dark:text-amber-400">Demo template, not AI</span>}
+          {version.simulated && <span className="font-medium text-warning">Demo template, not AI</span>}
         </p>
         {version.status === 'failed' && version.error && (
-          <p role="alert" className="rounded-md bg-red-50 px-2 py-1.5 text-xs text-red-800 dark:bg-red-950/60 dark:text-red-200">
+          <p role="alert" className="rounded-md bg-danger-soft px-2 py-1.5 text-xs text-danger">
             {version.error}
           </p>
         )}
@@ -246,21 +246,21 @@ export function AgentActivity({
       {error && <InlineError message={error} />}
 
       <div>
-        <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">Stages</h3>
+        <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-fg-subtle uppercase">Stages</h3>
         {loading && events.length === 0 ? (
           <SkeletonBlock lines={5} label="Loading agent stages" />
         ) : (
           <>
             <StageTimeline steps={tl.steps} />
             {!tl.recorded && !active && (
-              <p className="mt-2 text-xs text-zinc-500">Stage details were not recorded for this version.</p>
+              <p className="mt-2 text-xs text-fg-subtle">Stage details were not recorded for this version.</p>
             )}
           </>
         )}
       </div>
 
       <div>
-        <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">Activity log</h3>
+        <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-fg-subtle uppercase">Activity log</h3>
         {loading && events.length === 0 ? <SkeletonBlock lines={3} label="Loading activity" /> : <EventFeed events={events} live={active} />}
       </div>
     </div>

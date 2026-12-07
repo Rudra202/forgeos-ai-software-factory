@@ -1,5 +1,22 @@
 # ForgeOS
 
+> **Current status (2026-12-08): demo-ready prototype, not production-ready.**
+> * **AI:** Groq free tier (`openai/gpt-oss-120b`) is the only active provider and has completed real engineering and
+>   App Builder runs. Gemini and OpenRouter adapters exist but are **disabled** (`FORGE_AI_ENABLED_PROVIDERS`,
+>   default `["groq"]`); neither has completed a real generation. No automatic fallback between providers.
+> * **Works:** auth and sessions, workspaces/projects/roles, dashboard, agent catalog, built-in workflow runs, simulated
+>   GitHub snapshots, repository intelligence, engineering plan → patch → review → security audit → human approval,
+>   App Builder generation/modification/review/approval, version history and restore, ZIP export, team activity.
+> * **Not implemented:** compiling, executing or live-previewing generated apps; user-defined workflows; provider
+>   choice for workflow runs. Phase 4 (remote execution contract) and Phase 5 (task graph) are tested libraries,
+>   not wired into the app.
+> * **Tests:** forge-api ~552 · forge-control 639 · forge-ui 372 · TypeScript 0 errors · production build OK.
+>   Details: [Testing report](docs/TESTING_REPORT.md) · [Feature verification](docs/FEATURE_VERIFICATION.md) ·
+>   [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Demo guide](docs/DEMO_GUIDE.md).
+>
+> The sections below describe the platform as built phase by phase; where they mention an Anthropic/mock default,
+> the current configuration uses Groq as described above.
+
 A modular, multi-user AI software factory (POC). Developers register, get a personal workspace,
 create projects, invite teammates, and run multi-agent workflows with human approval checkpoints.
 Projects can link a GitHub repository and ingest read-only snapshots of it (Phase 4), then analyse a snapshot
@@ -10,7 +27,7 @@ patch, as a separate confirmed step, to a ForgeOS-managed working copy with roll
 > **New: App Builder 2.0 (prompt-to-app POC).** Describe an app at `/builder`. A staged agent (understand, plan,
 > generate, inspect, review, improve) builds a Next.js + React + TypeScript project while you watch its live activity;
 > then inspect, diff, modify in conversation, restore and download it as a ZIP. Real AI needs
-> `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY`; otherwise a labelled demo template is used. Live preview is BLOCKED (no isolated runtime on this host):
+> a configured provider (currently Groq: `FORGE_LLM_PROVIDER=groq`; Anthropic is also supported) + `FORGE_LLM_API_KEY`; otherwise a labelled demo template is used. Live preview is BLOCKED (no isolated runtime on this host):
 > generated code is never executed. See [docs/app-builder.md](docs/app-builder.md).
 
 > **Status: Phase 7 — secure execution and patch application** (approved patches are applied, by a separate
@@ -91,11 +108,11 @@ Open http://localhost:3000, register, and you land on your dashboard.
 | Auth, sessions, workspaces, projects, members, audit | **Real**, persisted in PostgreSQL |
 | Agent & workflow registries | **Real** registrations from forge-control |
 | Workflow runs, steps, events, approvals | **Real**, persisted; executed by an in-process worker |
-| AI provider | **Mock** by default (`[MOCK]` output, `simulated=true`). Set `FORGE_LLM_PROVIDER=anthropic` + `FORGE_LLM_API_KEY` for the real adapter; without a key it falls back to the labelled mock |
+| AI provider | **Mock** when no provider is configured (`[MOCK]` output, `simulated=true`). Current setup: **Groq** (`FORGE_LLM_PROVIDER=groq`, free model `openai/gpt-oss-120b`), real calls verified. Per-request selection is limited to `FORGE_AI_ENABLED_PROVIDERS` (default `["groq"]`); Gemini/OpenRouter are disabled and refused with 422. Paid models are blocked in code. See [AI provider architecture](docs/AI_PROVIDER_ARCHITECTURE.md) |
 | Decision engine | **Rules** (deterministic) by default; `mock` available; `jev` wraps the adapter with timeout + rule fallback (JEV API not yet documented, so rules answer) |
 | Code execution | **Disabled**; nothing is executed |
 | App Builder | **Real** persistence, validation, versions and ZIP export. Generation is **real AI** with an Anthropic key, otherwise a **labelled demo template**. Preview **unavailable** (no sandbox) |
-| GitHub | **Disabled** by default. `FORGE_GITHUB_PROVIDER=mock` runs the full connect → link → ingest → browse flow on labelled fixtures; `app` uses a real GitHub App (read-only: Contents + Metadata) and is **unverified live** until App credentials are supplied |
+| GitHub | **Mock** in the current demo setup (`FORGE_GITHUB_PROVIDER=mock`, simulated sample repositories, labelled in the UI). **Disabled** by default. `FORGE_GITHUB_PROVIDER=mock` runs the full connect → link → ingest → browse flow on labelled fixtures; `app` uses a real GitHub App (read-only: Contents + Metadata) and is **unverified live** until App credentials are supplied |
 | Repository snapshots | **Real** pipeline: tarball at an exact commit, validated and filtered in memory, stored read-only in PostgreSQL. Nothing from a repository is executed |
 
 The dashboard's *Platform mode* panel shows this live from `GET /api/v1/platform`.
@@ -138,6 +155,17 @@ process only; multiple processes or hosts would each run recovery and could inte
 worker with a durable queue is future work.
 
 ## Docs
+
+**Start here (2026-12):** [Architecture](docs/architecture.md) · [Internal working](docs/INTERNAL_WORKING.md) ·
+[Repository structure](docs/REPOSITORY_STRUCTURE.md) · [Tech stack](docs/TECH_STACK.md) ·
+[Agents](docs/AGENT_ARCHITECTURE.md) · [AI providers](docs/AI_PROVIDER_ARCHITECTURE.md) ·
+[Workflows](docs/WORKFLOW_ARCHITECTURE.md) · [App Builder overview](docs/APP_BUILDER.md) ·
+[Database](docs/DATABASE_ARCHITECTURE.md) · [Security architecture](docs/SECURITY_ARCHITECTURE.md) ·
+[API reference](docs/API_REFERENCE.md) · [Testing report](docs/TESTING_REPORT.md) ·
+[Feature verification](docs/FEATURE_VERIFICATION.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) ·
+[Demo guide](docs/DEMO_GUIDE.md) · [Instructor Q&A](docs/INSTRUCTOR_QA.md)
+
+**Deep dives:**
 
 - [Architecture](docs/architecture.md) · [Operations, configuration & recovery](docs/operations.md) · [Extending ForgeOS](docs/extending.md) · [JEV integration](docs/jev-integration.md)
 - [App Builder](docs/app-builder.md)

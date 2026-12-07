@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, Response, status
 
@@ -16,6 +16,8 @@ from app.schemas.engineering import (
     FindingPageOut,
     HistoryOut,
     JobOut,
+    RetryRequest,
+    ReviewRequest,
     PatchFileOut,
     PatchOut,
     PatchRequest,
@@ -36,6 +38,14 @@ from app.schemas.engineering import (
 )
 from app.security.deps import DB, AppSettings, Client, CurrentUser
 from app.services import engineering as service
+
+from app.services import ai_providers
+
+
+def _selection(request: Request, body: Any) -> dict[str, Any] | None:
+    sel = body.selection() if body is not None else None
+    return ai_providers.validate_selection(getattr(request.app.state, "provider_pool", None), sel)
+
 
 router = APIRouter(tags=["engineering"])
 T = "/engineering-tasks/{task_id}"
@@ -95,7 +105,7 @@ async def request_plan(task_id: uuid.UUID, body: PlanRequest, request: Request, 
                        db: DB, client: Client, settings: AppSettings) -> JobOut:
     job, created = await service.request_plan(db, user, task_id, expected_version=body.expected_version,
                                               client_request_id=body.client_request_id, settings=settings, ip=client.ip,
-                                              wake=_wake(request))
+                                              wake=_wake(request), selection=_selection(request, body))
     if not created:
         response.status_code = status.HTTP_200_OK
     return JobOut.model_validate(job)
@@ -126,7 +136,7 @@ async def request_patch(task_id: uuid.UUID, body: PatchRequest, request: Request
                         db: DB, client: Client, settings: AppSettings) -> JobOut:
     job, created = await service.request_patch(db, user, task_id, plan_version=body.plan_version,
                                                client_request_id=body.client_request_id, settings=settings, ip=client.ip,
-                                               wake=_wake(request))
+                                               wake=_wake(request), selection=_selection(request, body))
     if not created:
         response.status_code = status.HTTP_200_OK
     return JobOut.model_validate(job)
@@ -186,9 +196,9 @@ async def get_review(task_id: uuid.UUID, version: int, user: CurrentUser, db: DB
 
 @router.post(T + "/patches/{version}/review", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED)
 async def rerun_review(task_id: uuid.UUID, version: int, request: Request, response: Response, user: CurrentUser, db: DB,
-                       client: Client, settings: AppSettings) -> JobOut:
+                       client: Client, settings: AppSettings, body: ReviewRequest | None = None) -> JobOut:
     job, created = await service.request_review(db, user, task_id, version, settings=settings, ip=client.ip,
-                                                wake=_wake(request))
+                                                wake=_wake(request), selection=_selection(request, body))
     if not created:
         response.status_code = status.HTTP_200_OK
     return JobOut.model_validate(job)
@@ -222,8 +232,9 @@ async def cancel(task_id: uuid.UUID, user: CurrentUser, db: DB, client: Client) 
 
 @router.post(T + "/jobs/{job_id}/retry", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED)
 async def retry_job(task_id: uuid.UUID, job_id: uuid.UUID, request: Request, user: CurrentUser, db: DB, client: Client,
-                    settings: AppSettings) -> JobOut:
-    job = await service.retry_job(db, user, task_id, job_id, settings=settings, ip=client.ip, wake=_wake(request))
+                    settings: AppSettings, body: RetryRequest | None = None) -> JobOut:
+    job = await service.retry_job(db, user, task_id, job_id, settings=settings, ip=client.ip, wake=_wake(request),
+                                  selection=_selection(request, body))
     return JobOut.model_validate(job)
 
 

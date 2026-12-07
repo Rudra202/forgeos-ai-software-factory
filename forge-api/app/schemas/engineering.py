@@ -6,8 +6,9 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
+from app.schemas.ai_providers import ModelId, ProviderKey, ProviderSelection
 from app.schemas.common import InputModel, OutputModel
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -26,14 +27,38 @@ class TaskUpdate(InputModel):
     expected_version: int = Field(ge=1)
 
 
-class PlanRequest(InputModel):
+class SelectionFields(InputModel):
+    """Optional provider/model for this job (Contract C). Omit both to use the server default."""
+
+    provider: ProviderKey | None = None
+    model: ModelId | None = None
+
+    @model_validator(mode="after")
+    def _model_needs_provider(self) -> "SelectionFields":
+        if self.model is not None and self.provider is None:
+            raise ValueError("model requires provider")
+        return self
+
+    def selection(self) -> ProviderSelection | None:
+        return ProviderSelection(provider=self.provider, model=self.model) if self.provider else None
+
+
+class PlanRequest(SelectionFields):
     expected_version: int | None = Field(default=None, ge=1)
     client_request_id: uuid.UUID | None = None
 
 
-class PatchRequest(InputModel):
+class PatchRequest(SelectionFields):
     plan_version: int = Field(ge=1)
     client_request_id: uuid.UUID | None = None
+
+
+class ReviewRequest(SelectionFields):
+    """Body of a review re-run (optional)."""
+
+
+class RetryRequest(SelectionFields):
+    """Body of a job retry (optional). A paused job resumes from its failed step with this provider."""
 
 
 class FileRevision(InputModel):
@@ -71,6 +96,24 @@ class JobOut(OutputModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    #: The provider/model chosen for this job (None = server default).
+    selection: dict[str, Any] | None = None
+    #: Present when the job paused on a model failure: {failed_step, error_kind, resumable}. Completed results and
+    #: proposal snapshots stay server-side.
+    checkpoint: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _private_steps(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            data = {name: getattr(data, name) for name in cls.model_fields if hasattr(data, name)}
+        steps = data.get("steps") if isinstance(data.get("steps"), dict) else {}
+        selection, checkpoint = steps.get("_selection"), steps.get("_checkpoint")
+        out = {**data, "steps": {k: v for k, v in steps.items() if not str(k).startswith("_")}}
+        out["selection"] = selection if isinstance(selection, dict) else None
+        out["checkpoint"] = ({k: checkpoint.get(k) for k in ("failed_step", "error_kind", "error", "resumable", "provider", "model")}
+                             if isinstance(checkpoint, dict) else None)
+        return out
 
 
 class ApprovalOut(OutputModel):

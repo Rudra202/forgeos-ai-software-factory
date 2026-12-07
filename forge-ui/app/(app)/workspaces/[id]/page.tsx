@@ -6,6 +6,7 @@ import { Breadcrumbs, Card, ErrorState, LoadingState, RoleBadge } from '@/compon
 import { useAuth } from '@/features/auth/AuthProvider';
 import { GitHubConnectionsCard } from '@/features/github/components';
 import { CreateProjectForm, ProjectList } from '@/features/projects/components';
+import { ActivityPanel } from '@/features/workspaces/activity-panel';
 import { workspacesApi } from '@/features/workspaces/api';
 import { AuditPanel, MembersPanel, WorkspaceSettingsForm } from '@/features/workspaces/components';
 import { useApiData } from '@/hooks/useApiData';
@@ -38,7 +39,7 @@ export default function WorkspacePage() {
           <h1 className="text-2xl font-semibold tracking-tight">{ws.name}</h1>
           <RoleBadge role={ws.role} />
         </div>
-        {ws.description && <p className="mt-1 text-sm text-zinc-500">{ws.description}</p>}
+        {ws.description && <p className="mt-1 text-sm text-fg-subtle">{ws.description}</p>}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -53,6 +54,7 @@ export default function WorkspacePage() {
               <CreateProjectForm workspaceId={ws.id} onCreated={(p) => router.push(`/projects/${p.id}`)} />
             </Card>
           )}
+          <ActivityPanel workspaceId={ws.id} />
           {ws.role === 'owner' && <AuditPanel workspaceId={ws.id} />}
         </div>
         <div className="flex flex-col gap-6">

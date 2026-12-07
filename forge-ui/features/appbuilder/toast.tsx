@@ -55,27 +55,27 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
   }, [toast.id, toast.tone, onDismiss]);
   const tone =
     toast.tone === 'success'
-      ? 'text-emerald-600 dark:text-emerald-400'
+      ? 'text-success'
       : toast.tone === 'error'
-        ? 'text-red-600 dark:text-red-400'
-        : 'text-indigo-600 dark:text-indigo-400';
+        ? 'text-danger'
+        : 'text-accent';
   const Glyph = toast.tone === 'success' ? Icon.Check : toast.tone === 'error' ? Icon.XCircle : Icon.Info;
   return (
     <div
       role={toast.tone === 'error' ? 'alert' : 'status'}
-      className="pointer-events-auto flex w-full items-start gap-3 rounded-xl border border-zinc-200 bg-white/95 p-3 text-sm shadow-lg shadow-zinc-900/10 backdrop-blur motion-safe:animate-fb-slide-in-right dark:border-zinc-700 dark:bg-zinc-900/95 dark:shadow-black/40"
+      className="pointer-events-auto flex w-full items-start gap-3 rounded-card border border-line bg-surface p-3 text-sm shadow-overlay motion-safe:animate-fb-slide-in-right"
     >
       <span className={`mt-0.5 ${tone}`}>
         <Glyph className="h-4 w-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="font-medium text-zinc-900 dark:text-zinc-100">{toast.title}</p>
-        {toast.body && <p className="mt-0.5 break-words text-zinc-600 dark:text-zinc-400">{toast.body}</p>}
+        <p className="font-medium text-fg">{toast.title}</p>
+        {toast.body && <p className="mt-0.5 break-words text-fg-muted">{toast.body}</p>}
       </div>
       <button
         type="button"
         onClick={() => onDismiss(toast.id)}
-        className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+        className="rounded-md p-1 text-fg-subtle transition-colors hover:bg-surface-muted hover:text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         aria-label="Dismiss notification"
       >
         <Icon.X className="h-3.5 w-3.5" />

@@ -157,7 +157,58 @@ export interface DisplayField {
   value: string | string[];
 }
 
-const META_KEYS = new Set(['provider', 'model', 'simulated']);
+const META_KEYS = new Set(['provider', 'model', 'simulated', 'trace', 'reasoning']);
+
+/** The model call behind a step, as the agent recorded it (`trace` for model-native agents, `reasoning` otherwise). */
+export interface StepTrace {
+  status: 'succeeded' | 'failed';
+  provider: string | null;
+  model: string | null;
+  simulated: boolean | null;
+  traceId: string | null;
+  durationMs: number | null;
+  tokens: number | null;
+  errorKind: string | null;
+  retryable: boolean | null;
+  error: string | null;
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Read the recorded trace from a step's output; null when the step recorded none (never synthesised). */
+export function stepTrace(output: Record<string, unknown> | null): StepTrace | null {
+  if (!output) return null;
+  const raw = (output.reasoning ?? output.trace) as Record<string, unknown> | undefined;
+  const hasMeta = typeof output.provider === 'string';
+  if ((!raw || typeof raw !== 'object') && !hasMeta) return null;
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const usage = (t.usage ?? {}) as Record<string, unknown>;
+  const tokens = (num(usage.input_tokens) ?? 0) + (num(usage.output_tokens) ?? 0);
+  const errorKind = str(t.error_kind);
+  const status = t.status === 'failed' || errorKind ? 'failed' : 'succeeded';
+  const simulated = typeof t.simulated === 'boolean' ? t.simulated : typeof output.simulated === 'boolean' ? output.simulated : null;
+  return {
+    status,
+    provider: str(t.provider) ?? str(output.provider),
+    model: str(t.model) ?? str(output.model),
+    simulated,
+    traceId: str(t.trace_id),
+    durationMs: num(t.duration_ms),
+    tokens: tokens > 0 ? tokens : null,
+    errorKind,
+    retryable: typeof t.retryable === 'boolean' ? t.retryable : null,
+    error: str(t.error),
+  };
+}
+
+/** One-line description of a trace, e.g. "groq · llama-3.3 · 1.2 s · 812 tokens". */
+export function traceLine(t: StepTrace): string {
+  const parts = [t.provider ?? 'unknown provider', t.model ?? 'unknown model'];
+  if (t.durationMs !== null) parts.push(`${(t.durationMs / 1000).toFixed(1)} s`);
+  if (t.tokens !== null) parts.push(`${t.tokens} tokens`);
+  return parts.join(' · ');
+}
 
 /** Split agent output into displayable fields (lists and text), hiding provider metadata. */
 export function outputFields(output: Record<string, unknown> | null): DisplayField[] {

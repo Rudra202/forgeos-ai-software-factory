@@ -18,6 +18,7 @@ from forge_control.decisions import build_decision_engine
 from forge_control.execution import DisabledRunner
 from forge_control.execution.sandbox import build_sandbox_provider
 from forge_control.providers import build_provider
+from forge_control.providers.pool import ProviderPool
 from forge_control.registry.bootstrap import build_default_registries
 from forge_control.workflows import WorkflowEngine
 from sqlalchemy import create_engine
@@ -27,6 +28,7 @@ from sqlalchemy.orm import sessionmaker
 from app import __version__
 from app.api.routes import (
     activity,
+    ai_providers,
     appbuilder,
     auth,
     catalog,
@@ -47,6 +49,7 @@ from app.integrations.github import GitHubError, build_github_provider
 from app.security.credentials import CredentialCipher, CredentialError
 from app.security.csrf import CSRFMiddleware
 from app.security.rate_limit import LoginRateLimiter, RequestRateLimiter
+from app.services import ai_providers as ai_provider_service
 from app.services.analysis_worker import AnalysisWorker
 from app.services.appbuilder_worker import AppBuilderWorker
 from app.services.engineering_worker import EngineeringWorker
@@ -82,6 +85,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     provider_selection = build_provider(settings.llm_provider, api_key=_secret(settings.llm_api_key),
                                         model=settings.llm_model, max_retries=settings.llm_max_retries,
                                         max_output_tokens=settings.llm_max_output_tokens)
+    # User-selectable free-tier providers (Groq / Gemini / OpenRouter). Keys stay inside the pool; the server default
+    # above is still what runs when a request names no provider.
+    # Only FORGE_AI_ENABLED_PROVIDERS are listed/selectable (default: Groq); disabled ones are refused, never re-routed.
+    provider_pool = ai_provider_service.EnabledPool(
+        ProviderPool(settings.provider_credentials(), gemini_attested=settings.gemini_free_tier_attested,
+                     max_retries=settings.llm_max_retries, max_output_tokens=settings.llm_max_output_tokens),
+        settings.ai_enabled_providers)
     decision_selection = build_decision_engine(
         settings.decision_engine, jev_base_url=settings.jev_base_url, jev_api_key=_secret(settings.jev_api_key),
         timeout_s=settings.decision_timeout_seconds,
@@ -140,7 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engineering_worker = EngineeringWorker(
             maker=sync_maker, provider=provider_selection.provider, decisions=decision_selection.engine,
             limits=intelligence_limits(settings), use_llm=settings.engineering_use_llm,
-            workers=settings.engineering_workers,
+            workers=settings.engineering_workers, pool=provider_pool,
         )
     # App Builder: agent pipeline (model calls + static inspection + storage); generated code is never executed.
     # Preview provider: detection only in this phase (no validated runtime), so previews are recorded as blocked.
@@ -152,6 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             max_tokens=settings.llm_max_output_tokens, timeout_s=float(settings.app_builder_timeout_seconds),
             workers=settings.app_builder_workers, ai_review=settings.app_builder_ai_review,
             max_improve_rounds=settings.app_builder_max_improve_rounds, preview_provider=preview_provider,
+            pool=provider_pool,
         )
     # Sandbox provider follows execution_mode. Only a validated runtime may execute; none exists in this phase, so both
     # choices report BLOCKED (docker is detection only). Tests may replace app.state.sandbox_provider.
@@ -228,6 +239,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                ip_max_failures=settings.login_max_failures_per_ip)
     app.state.registries = registries
     app.state.provider_selection = provider_selection
+    app.state.provider_pool = provider_pool
     app.state.decision_selection = decision_selection
     app.state.dispatcher = dispatcher
     app.state.sync_engine = sync_engine
@@ -260,7 +272,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
 
     for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router, runs.router,
-                   github.router, intelligence.router, engineering.router, execution.router, appbuilder.router, activity.router):
+                   github.router, intelligence.router, engineering.router, execution.router, appbuilder.router, activity.router,
+                   ai_providers.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
 

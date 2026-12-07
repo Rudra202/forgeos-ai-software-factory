@@ -284,10 +284,34 @@ def test_no_model_call_is_made_when_ai_patch_generation_is_disabled() -> None:
     assert provider.calls == [] and ws.generator == "placeholder" and ws.simulated is True
 
 
-def test_provider_failure_falls_back_to_a_labelled_placeholder() -> None:
+def test_invalid_ai_output_fails_the_patch_step_without_a_placeholder() -> None:
     access, results, _o = plan_for()
-    ws, _res, _out, _ctx = patch_for(results, access, provider=MockProvider(lambda r: "{not json"), use_llm=True)
-    assert ws.generator == "placeholder" and any("unusable" in n for n in ws.notes)
+    ws, res, outcome, _ctx = patch_for(results, access, provider=MockProvider(lambda r: "{not json"), use_llm=True)
+    assert outcome.status == "failed" and outcome.failed_step == "patch"
+    assert res["patch"].status is StepStatus.FAILED and not ws.files and not ws.summary
+    trace = res["patch"].data["trace"]
+    assert trace["status"] == "failed" and trace["error_kind"] == "invalid_output" and trace["retryable"] is False
+
+
+def test_provider_error_fails_the_patch_step_with_a_retryable_trace() -> None:
+    from forge_control.providers import ProviderError
+
+    def limited(request):
+        raise ProviderError("Rate limited by the provider", kind="rate_limit", retryable=True)
+
+    access, results, _o = plan_for()
+    ws, res, outcome, _ctx = patch_for(results, access, provider=MockProvider(limited), use_llm=True)
+    trace = res["patch"].data["trace"]
+    assert outcome.status == "failed" and not ws.files
+    assert (trace["error_kind"], trace["retryable"], trace["provider"]) == ("rate_limit", True, "mock")
+
+
+def test_ai_output_with_no_applicable_edit_fails_instead_of_a_placeholder() -> None:
+    access, results, _o = plan_for()
+    edit = json.dumps({"path": "app/auth.py", "search": "raise Forbidden()", "replace": "pass"})  # outside the plan
+    ws, res, outcome, _ctx = patch_for(results, access, provider=MockProvider(
+        lambda r: json.dumps({"summary": "s", "edits": [edit]})), use_llm=True)
+    assert outcome.status == "failed" and not ws.files and "no applicable edit" in res["patch"].error
 
 
 def test_steps_without_the_propose_grant_cannot_write_a_patch() -> None:

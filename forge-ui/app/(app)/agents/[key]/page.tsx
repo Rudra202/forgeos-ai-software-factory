@@ -2,10 +2,13 @@
 
 import { useParams } from 'next/navigation';
 
+import { ProviderPicker } from '@/features/ai/components';
 import { agentsApi } from '@/features/agents/api';
 import { AgentDetailSkeleton, AgentDetailView, AgentNotFound, LoadProblem } from '@/features/agents/components';
 import { useCatalog } from '@/features/catalog/components';
 import { useApiData } from '@/hooks/useApiData';
+import { runsWithText } from '@/lib/agents';
+import { useAiSelection } from '@/lib/aiSelection';
 
 /** A malformed escape (e.g. `/agents/%E0`) must show "Agent not found", not crash the page. */
 function safeDecode(value: string): string {
@@ -22,6 +25,7 @@ export default function AgentPage() {
   const key = safeDecode(params?.key ?? '');
   const catalog = useCatalog();
   const activity = useApiData((signal) => agentsApi.activity(signal), []);
+  const { selection, setSelection, providers, status: aiStatus } = useAiSelection();
 
   if (catalog.status === 'loading') return <AgentDetailSkeleton />;
   if (catalog.status === 'error') {
@@ -33,6 +37,8 @@ export default function AgentPage() {
     <AgentDetailView
       agent={agent}
       workflows={catalog.data.workflows}
+      runsWith={runsWithText(agent, selection, providers)}
+      picker={<ProviderPicker value={selection} onChange={setSelection} providers={providers} providersStatus={aiStatus} compact idPrefix="agent-ai" />}
       activity={
         activity.status === 'ready'
           ? { status: 'ready', data: activity.data }
