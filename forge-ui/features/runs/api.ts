@@ -1,9 +1,13 @@
-import { apiRequest, type RunDetail, type RunEvent, type RunSummary } from '@/lib/api';
+import { apiRequest, type RunDetail, type RunEvent, type RunFeedItem, type RunStatus, type RunSummary } from '@/lib/api';
 import { EVENT_PAGE_SIZE } from '@/lib/runs';
+import { feedQuery } from '@/lib/workflows';
 
 const run = (id: string) => `/runs/${encodeURIComponent(id)}`;
 
 export const runsApi = {
+  /** GET /runs: runs in every project of your workspaces, newest first. `before` = id of the last run shown. */
+  feed: (statuses: RunStatus[] | null, limit: number, signal?: AbortSignal, before?: string) =>
+    apiRequest<RunFeedItem[]>('/runs', { query: feedQuery(statuses, limit, before), signal }),
   /** Newest first. Pass `before` (id of the last run shown) for the next, older page; 404 if it is not a run of this project. */
   list: (projectId: string, signal?: AbortSignal, page?: { before?: string; limit?: number }) =>
     apiRequest<RunSummary[]>(`/projects/${encodeURIComponent(projectId)}/runs`, {

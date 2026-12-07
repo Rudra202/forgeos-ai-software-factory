@@ -308,6 +308,44 @@ export interface Platform {
   execution_note: string;
 }
 
+/** `GET /runs`: a run in any project of the caller's workspaces (membership-scoped, newest first). */
+export interface RunFeedItem extends RunSummary {
+  project_name: string;
+  workspace_id: string;
+  workspace_name: string;
+  /** The step at `current_step_index` while queued/running/waiting_for_approval; null for finished runs. */
+  current_step: { step_key: string; title: string; agent_key: string; status: StepStatus } | null;
+}
+
+/** One live step of an agent (from workflow runs only). */
+export interface AgentActiveStep {
+  run_id: string;
+  project_id: string;
+  project_name: string;
+  workflow_key: string;
+  step_key: string;
+  step_title: string;
+  status: 'running' | 'awaiting_approval';
+  since: string | null;
+}
+
+/**
+ * `GET /agents/activity`. Derived ONLY from workflow-run steps (`source: "workflow_runs"`). Agents that work inside
+ * repository-analysis or engineering jobs are not tracked per agent: no activity here means "not recorded", not "idle".
+ */
+export interface AgentActivity {
+  window_days: number;
+  source: 'workflow_runs';
+  generated_at: string;
+  agents: {
+    agent_key: string;
+    active: AgentActiveStep[];
+    /** Finished step runs in the window, by step status. */
+    counts: Partial<Record<StepStatus, number>>;
+    last_activity_at: string | null;
+  }[];
+}
+
 export function getHealth(opts: Pick<RequestOptions, 'signal' | 'fetchImpl'> = {}): Promise<HealthResponse> {
   return apiRequest<HealthResponse>('/health', opts);
 }

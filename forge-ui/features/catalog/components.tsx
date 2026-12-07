@@ -1,6 +1,9 @@
 'use client';
 
-import { Badge, Card, ErrorState, LoadingState } from '@/components/ui';
+import Link from 'next/link';
+import type { ReactNode } from 'react';
+
+import { Badge, Card, ErrorState, Identifier, LoadingState } from '@/components/ui';
 import { useApiData } from '@/hooks/useApiData';
 import type { Agent, Platform, Workflow } from '@/lib/api';
 
@@ -63,23 +66,74 @@ export function PlatformDetails({ p }: { p: Platform }) {
   );
 }
 
-export function AgentGrid({ agents }: { agents: Agent[] }) {
+/** Small label chip for capabilities and tools. Wraps instead of overflowing when a value is long. */
+export function Chip({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' }) {
   return (
-    <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <span
+      className={
+        'inline-flex max-w-full min-w-0 items-center rounded-full px-2 py-0.5 text-xs font-medium break-all ' +
+        (tone === 'accent'
+          ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+          : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300')
+      }
+    >
+      {children}
+    </span>
+  );
+}
+
+/**
+ * One agent card. Overflow fix (root cause): the old card put the unbreakable `agent_key` in a flex row with no
+ * `min-w-0`, inside grid items whose default `min-width: auto` let the key widen the whole column. Here every
+ * flex/grid child holding text has `min-w-0`, the key is an <Identifier> (truncated, full value in `title`), and
+ * name/description wrap.
+ */
+export function AgentCard({ agent, href }: { agent: Agent; href?: string }) {
+  return (
+    <article className="flex h-full min-w-0 flex-col gap-2 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold break-words">
+            {href ? (
+              <Link
+                href={href}
+                className="rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              >
+                {agent.name}
+              </Link>
+            ) : (
+              agent.name
+            )}
+          </h3>
+          <Identifier value={agent.key} className="mt-0.5" />
+        </div>
+        <span className="shrink-0 text-xs text-zinc-500">v{agent.version}</span>
+      </div>
+      <p className="text-sm break-words text-zinc-600 dark:text-zinc-400">{agent.description}</p>
+      {agent.capabilities.length > 0 && (
+        <div className="flex min-w-0 flex-wrap gap-1" aria-label="Capabilities">
+          {agent.capabilities.map((c) => (
+            <Chip key={c} tone="accent">
+              {c}
+            </Chip>
+          ))}
+        </div>
+      )}
+      {agent.required_tools.length > 0 && (
+        <p className="min-w-0 text-xs break-words text-zinc-500">
+          Tools: <span className="font-mono">{agent.required_tools.join(', ')}</span>
+        </p>
+      )}
+    </article>
+  );
+}
+
+export function AgentGrid({ agents, hrefFor }: { agents: Agent[]; hrefFor?: (key: string) => string }) {
+  return (
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(16rem,100%),1fr))] gap-3">
       {agents.map((a) => (
-        <li key={a.key} className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-          <div className="flex items-start justify-between gap-2">
-            <h3 className="font-medium">{a.name}</h3>
-            <code className="text-xs text-zinc-500">{a.key}</code>
-          </div>
-          <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{a.description}</p>
-          <div className="mt-3 flex flex-wrap gap-1">
-            {a.capabilities.map((c) => (
-              <Badge key={c} tone="indigo">
-                {c}
-              </Badge>
-            ))}
-          </div>
+        <li key={a.key} className="min-w-0">
+          <AgentCard agent={a} href={hrefFor?.(a.key)} />
         </li>
       ))}
     </ul>
@@ -91,14 +145,14 @@ export function WorkflowListView({ workflows, agents }: { workflows: Workflow[];
   return (
     <div className="flex flex-col gap-4">
       {workflows.map((wf) => (
-        <Card key={wf.key} title={wf.name} actions={<code className="text-xs text-zinc-500">{wf.key}</code>}>
-          <p className="mb-4 text-sm text-zinc-600 dark:text-zinc-400">{wf.description}</p>
+        <Card key={wf.key} title={wf.name} actions={<Identifier value={wf.key} className="max-w-full" />}>
+          <p className="mb-4 text-sm break-words text-zinc-600 dark:text-zinc-400">{wf.description}</p>
           <ol className="flex flex-col gap-2">
             {wf.steps.map((s, i) => (
               <li key={s.key} className="flex flex-wrap items-center gap-3 text-sm">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-xs font-medium dark:bg-zinc-800">{i + 1}</span>
-                <span className="font-medium">{s.title}</span>
-                <span className="text-zinc-500">→ {agentName(s.agent_key)}</span>
+                <span className="min-w-0 font-medium break-words">{s.title}</span>
+                <span className="min-w-0 break-words text-zinc-500">→ {agentName(s.agent_key)}</span>
                 {s.requires_approval && <Badge tone="amber">Human approval</Badge>}
                 {s.max_retries > 0 && <Badge>retries ×{s.max_retries}</Badge>}
               </li>

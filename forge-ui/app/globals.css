@@ -57,3 +57,15 @@
     transition-duration: 1ms !important;
   }
 }
+
+/* ---- Global reduced motion (UI sprint §3): honour the OS setting everywhere. ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

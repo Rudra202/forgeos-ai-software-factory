@@ -23,10 +23,12 @@ export function WorkspaceList({ workspaces }: { workspaces: Workspace[] }) {
             className="block rounded-lg border border-zinc-200 p-4 transition hover:border-indigo-400 hover:shadow-sm dark:border-zinc-800 dark:hover:border-indigo-500"
           >
             <div className="flex items-start justify-between gap-2">
-              <h3 className="font-medium">{ws.name}</h3>
+              <h3 className="min-w-0 truncate font-medium" title={ws.name}>
+                {ws.name}
+              </h3>
               <RoleBadge role={ws.role} />
             </div>
-            {ws.description && <p className="mt-1 line-clamp-2 text-sm text-zinc-500">{ws.description}</p>}
+            {ws.description && <p className="mt-1 line-clamp-2 text-sm break-words text-zinc-500">{ws.description}</p>}
             <p className="mt-3 text-xs text-zinc-500">
               {ws.project_count ?? 0} project{ws.project_count === 1 ? '' : 's'}
             </p>
@@ -144,13 +146,13 @@ export function MembersPanel({ workspace, currentUserId }: { workspace: Workspac
         <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
           {members.data.map((m) => (
             <li key={m.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">
                   {m.display_name} {m.user_id === currentUserId && <span className="text-zinc-500">(you)</span>}
                 </p>
                 <p className="truncate text-xs text-zinc-500">{m.email}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <RoleBadge role={m.role} />
                 {m.role !== 'owner' && (isOwner || m.user_id === currentUserId) && (
                   <Button variant="ghost" onClick={() => onRemove(m)} disabled={pending}>
@@ -208,7 +210,7 @@ export function AuditPanel({ workspaceId }: { workspaceId: string }) {
           <ul className="max-h-80 divide-y divide-zinc-200 overflow-y-auto text-sm dark:divide-zinc-800">
             {audit.data.map((e) => (
               <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <Badge>{e.action}</Badge>
+                <span className="min-w-0 break-all"><Badge>{e.action}</Badge></span>
                 <span className="text-xs text-zinc-500">{formatDate(e.created_at)}</span>
               </li>
             ))}

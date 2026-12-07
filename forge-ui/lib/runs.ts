@@ -1,6 +1,7 @@
 /** Pure helpers for presenting workflow runs (no React, unit-tested). */
 
-import type { Role, RunDetail, RunEvent, RunStatus, RunSummary, StepInput, StepStatus } from './api';
+import type { Role, RunDetail, RunEvent, RunStatus, RunStep, RunSummary, StepInput, StepStatus } from './api';
+import type { StatusTone } from '@/components/ui';
 
 export type Tone = 'neutral' | 'indigo' | 'green' | 'amber' | 'red';
 
@@ -108,6 +109,37 @@ export function stepStatusTone(status: StepStatus): Tone {
     default:
       return 'neutral';
   }
+}
+
+/** Single source of run status presentation for the design system's `StatusPill` (dashboard, workflows, agents). */
+export function runStatusMeta(status: RunStatus): { label: string; tone: StatusTone } {
+  const tone: Record<RunStatus, StatusTone> = {
+    queued: 'neutral',
+    running: 'running',
+    waiting_for_approval: 'warning',
+    completed: 'success',
+    failed: 'danger',
+    rejected: 'danger',
+    cancelled: 'neutral',
+  };
+  return { label: runStatusLabel(status), tone: tone[status] ?? 'neutral' };
+}
+
+/** Step presentation. `skipped` is deliberately neutral (never success-green) so it can't be mistaken for "done". */
+export function stepStatusMeta(status: StepStatus): { label: string; tone: StatusTone } {
+  const tone: Record<StepStatus, StatusTone> = {
+    pending: 'neutral',
+    running: 'running',
+    succeeded: 'success',
+    approved: 'success',
+    skipped: 'neutral',
+    awaiting_approval: 'warning',
+    failed: 'danger',
+    rejected: 'danger',
+    interrupted: 'danger',
+    cancelled: 'neutral',
+  };
+  return { label: stepStatusLabel(status), tone: tone[status] ?? 'neutral' };
 }
 
 export function formatDuration(start: string | null, end: string | null, now: number = Date.now()): string {
@@ -248,4 +280,81 @@ export function singleFlight(task: () => Promise<void>): () => Promise<void> {
     })();
     return running;
   };
+}
+
+// ---- execution timeline ----------------------------------------------------------------------------
+
+export type StepOutcomeKind =
+  | 'succeeded'
+  | 'approved'
+  | 'skipped'
+  | 'failed'
+  | 'failed_continued'
+  | 'rejected'
+  | 'awaiting_approval'
+  | 'interrupted'
+  | 'running'
+  | 'not_reached'
+  | 'pending'
+  | 'cancelled';
+
+export interface StepOutcome {
+  kind: StepOutcomeKind;
+  label: string;
+  tone: StatusTone;
+  /** One sentence explaining the state (shown in the timeline; never invented beyond the API's fields). */
+  note: string;
+}
+
+/**
+ * How a step ended (or where it stands), distinguishing states that share a colour: skipped vs succeeded,
+ * failed vs failed-but-the-run-continued (on_error: continue), interrupted vs failed, not reached vs not yet run.
+ * `onError` comes from the workflow definition when it is still known.
+ */
+export function stepOutcome(
+  step: Pick<RunStep, 'status' | 'position'>,
+  run: Pick<RunDetail, 'status' | 'steps'>,
+  onError?: string,
+): StepOutcome {
+  const meta = stepStatusMeta(step.status);
+  const laterStarted = run.steps.some((s) => s.position > step.position && s.status !== 'pending');
+  switch (step.status) {
+    case 'succeeded':
+      return { kind: 'succeeded', ...meta, note: 'The agent completed this step.' };
+    case 'approved':
+      return { kind: 'approved', ...meta, note: 'A project editor or owner approved this step’s output.' };
+    case 'skipped':
+      return { kind: 'skipped', ...meta, note: 'The agent reported this step as skipped (not completed); the run moved on.' };
+    case 'failed':
+      if (onError === 'continue' && (laterStarted || run.status !== 'failed')) {
+        return {
+          kind: 'failed_continued',
+          label: 'Failed · continued',
+          tone: 'warning',
+          note: 'This step failed, and the run continued because the step is set to continue on error.',
+        };
+      }
+      return { kind: 'failed', ...meta, note: 'This step failed and the run stopped here.' };
+    case 'rejected':
+      return { kind: 'rejected', ...meta, note: 'The output was rejected at the approval gate, which ended the run.' };
+    case 'awaiting_approval':
+      return { kind: 'awaiting_approval', ...meta, note: 'The run is paused until an editor or owner approves or rejects this output.' };
+    case 'interrupted':
+      return { kind: 'interrupted', ...meta, note: 'The API stopped while this step was running. Retry resumes from this step.' };
+    case 'running':
+      return { kind: 'running', ...meta, note: 'The agent is working on this step.' };
+    case 'cancelled':
+      return { kind: 'cancelled', ...meta, note: 'The run was cancelled before this step finished.' };
+    case 'pending':
+    default:
+      return isTerminal(run.status)
+        ? { kind: 'not_reached', label: 'Not reached', tone: 'neutral', note: 'The run ended before this step started.' }
+        : { kind: 'pending', ...meta, note: 'Waiting for the earlier steps.' };
+  }
+}
+
+/** "2 of 5 steps finished" — counts steps with a final outcome (pending, running and waiting steps excluded). */
+export function stepProgressText(steps: Pick<RunStep, 'status'>[]): string {
+  const done = steps.filter((s) => !['pending', 'running', 'awaiting_approval'].includes(s.status)).length;
+  return `${done} of ${steps.length} ${steps.length === 1 ? 'step' : 'steps'} finished`;
 }

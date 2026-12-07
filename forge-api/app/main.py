@@ -26,6 +26,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import __version__
 from app.api.routes import (
+    activity,
     appbuilder,
     auth,
     catalog,
@@ -259,7 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
 
     for router in (health.router, auth.router, workspaces.router, projects.router, catalog.router, runs.router,
-                   github.router, intelligence.router, engineering.router, execution.router, appbuilder.router):
+                   github.router, intelligence.router, engineering.router, execution.router, appbuilder.router, activity.router):
         app.include_router(router, prefix=API_PREFIX)
     return app
 
